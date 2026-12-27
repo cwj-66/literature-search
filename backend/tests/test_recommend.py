@@ -9,7 +9,7 @@ import httpx
 
 from app.infrastructure import embeddings
 from app.services.papers import library
-from app.services.retrieval import recommend, relation_score, search
+from app.services.retrieval import recommend, relation_precompute, relation_score, search
 from app.main import app
 from app.services.retrieval.relation_score import DEFAULT_WEIGHTS
 from app.schemas import PaperOut
@@ -127,8 +127,15 @@ class RecommendApiTests(unittest.IsolatedAsyncioTestCase):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                     response = await client.get("/api/papers/arxiv:1/recommendations")
                     self.assertEqual(response.status_code, 200, response.text)
+                    pending = response.json()
+                    self.assertEqual(pending["status"], "pending")
+                    self.assertEqual([g["key"] for g in pending["groups"]], ["citation", "semantic", "keyword"])
+                    self.assertEqual(pending["groups"][0]["items"], [])
+                    self.assertTrue(await relation_precompute.run_one())
+                    response = await client.get("/api/papers/arxiv:1/recommendations")
+                    self.assertEqual(response.status_code, 200, response.text)
                     data = response.json()
-                    self.assertEqual([g["key"] for g in data["groups"]], ["citation", "semantic", "keyword"])
+                    self.assertEqual(data["status"], "ready")
                     self.assertEqual(data["groups"][0]["items"][0]["id"], "arxiv:2")
                     self.assertEqual(data["vector_policy"], "ephemeral")
                     graph = await client.get("/api/papers/arxiv:1/network")
@@ -142,6 +149,14 @@ class RecommendApiTests(unittest.IsolatedAsyncioTestCase):
                     cache = recommend.read_cache(seed.local_id, recommend.cache_key(seed.local_id, relation_score.load_weights(), embeddings.siliconflow_model()))
                     cache["recommendations"]["computed_at"] = "2020-01-01T00:00:00+00:00"
                     recommend.write_cache(seed.local_id, recommend.cache_key(seed.local_id, relation_score.load_weights(), embeddings.siliconflow_model()), cache)
-                    again = await client.get("/api/papers/arxiv:1/recommendations")
-                    self.assertEqual(again.status_code, 200)
+                    stale = await client.get("/api/papers/arxiv:1/recommendations")
+                    self.assertEqual(stale.status_code, 200)
+                    self.assertEqual(stale.json()["status"], "ready")
+                    self.assertEqual(embed.await_count, 1, "stale data is served without blocking on a new computation")
+                    refreshed = await client.get("/api/papers/arxiv:1/recommendations?refresh=true")
+                    self.assertEqual(refreshed.status_code, 200)
+                    self.assertEqual(refreshed.json()["status"], "refreshing")
+                    self.assertTrue(await relation_precompute.run_one())
+                    ready = await client.get("/api/papers/arxiv:1/recommendations")
+                    self.assertEqual(ready.json()["status"], "ready")
                     self.assertEqual(embed.await_count, 2)

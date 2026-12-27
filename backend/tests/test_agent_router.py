@@ -196,6 +196,24 @@ class AgentRouterTests(RouterTestBase):
         self.assertEqual(result["mode"], "react")
         self.assertEqual(result["route"]["source"], "shortcut")
 
+    async def test_explicit_bibliography_request_shortcut_skips_router_llm(self):
+        """明确“找 N 篇某主题论文”时不必先让路由模型判断意图。"""
+        llm_mock = AsyncMock(side_effect=[])
+        with patch("app.infrastructure.llm.complete", new=llm_mock):
+            result = await agent.router_node(agent.initial_state("找 3 篇 2023 年以后用大模型改写查询来提升检索效果的论文，尽量覆盖不同做法"))
+        self.assertEqual(llm_mock.call_count, 0)
+        self.assertEqual(result["mode"], "react")
+        self.assertEqual(result["route"]["source"], "shortcut")
+
+    async def test_contextual_followup_does_not_skip_router_llm(self):
+        llm_mock = AsyncMock(side_effect=[route_json("react", "补充检索")])
+        with patch("app.infrastructure.llm.complete", new=llm_mock):
+            state = agent.initial_state("再找 3 篇相关论文")
+            state["conversation_history"] = "用户：之前找过 RAG 论文"
+            result = await agent.router_node(state)
+        self.assertEqual(llm_mock.call_count, 1)
+        self.assertEqual(result["route"]["source"], "llm")
+
     async def test_router_decides_only_react_node_prepares_queries(self):
         """拆分契约：router_node 只决策（不改 queries/plan），react_node 负责检索准备且不计 llm。"""
         llm_mock = AsyncMock(side_effect=[route_json("react", "简单问题")])

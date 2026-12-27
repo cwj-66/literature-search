@@ -104,6 +104,19 @@ def _router_shortcut(goal: str) -> bool:
     return bool(ARXIV_REF.match(text) or DOI_REF.match(text))
 
 
+def _bibliography_shortcut(goal: str, state: dict) -> bool:
+    """A clearly specified 'find N papers' request needs no router-model call."""
+    text = (goal or "").strip()
+    if not discovery.bibliography_goal(text) or not discovery.requested_count(text):
+        return False
+    if THIS_PAPER.search(text) or THESE_PAPERS.search(text):
+        return False
+    if re.search(r"再找|继续|同样|上述|上面|刚才|之前|其中|它们|这篇|那篇|这个|那个|这些|那些|该论文|本篇", text):
+        return False
+    # Follow-ups need a self-contained topic before we can skip the router.
+    return len(re.sub(r"\s+", "", text)) >= (18 if state.get("conversation_history") else 6)
+
+
 def _cn_number(token: str) -> int | None:
     if token.isdigit():
         return int(token)
@@ -148,16 +161,58 @@ def _missing_slots(goal: str, state: dict, suggested: list[dict] | None = None) 
     return slots
 
 
+class RouteFormatError(llm.AnalysisError):
+    """The model is reachable but did not answer in the agreed shape, not even when asked again."""
+
+
+# Only used when the model answered twice without a usable decision.
+_ASKS_FOR_PAPERS = re.compile(r"(找|推荐|检索|搜索|列出|search|find|recommend).{0,80}(论文|文献|综述|文章|papers?|surveys?)", re.I | re.S)
+
+
 async def _llm_route(goal: str, context: dict | None = None) -> dict:
     system = ROUTER_SYSTEM
     if context:
         system += "\n研究上下文（仅用于判断指代，不是论文正文）：" + json.dumps(context, ensure_ascii=False)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": goal}]
+    raw = await llm.complete(messages)
     try:
-        decision = TaskRoute.model_validate(ea.parse_json(await llm.complete(messages)))
-    except (llm.AnalysisError, ValueError, TypeError, ValidationError) as exc:
-        raise llm.AnalysisError("任务路由不可用") from exc
+        decision = _parse_route(raw)
+    except (ValueError, TypeError) as exc:
+        # The model answered, only in the wrong shape. Name the mistake and let it answer once more.
+        log.warning("route output rejected, asking again: %s", _route_fault(exc))
+        messages += [{"role": "assistant", "content": raw[:4000]}, {
+            "role": "user", "content": f"上面的输出不符合格式（{_route_fault(exc)}）。只输出一个符合约定字段的 JSON 对象，不要其他文字。"}]
+        try:
+            decision = _parse_route(await llm.complete(messages))
+        except (ValueError, TypeError) as error:
+            log.warning("route output rejected twice: %s", _route_fault(error))
+            if not _ASKS_FOR_PAPERS.search(goal):
+                raise RouteFormatError("模型返回的内容格式不对，自动重试后仍未成功") from error
+            decision = TaskRoute(mode="react", research_intent="discover", rationale="请求中明确要求找论文")
     return decision.model_dump()
+
+
+def _parse_route(raw: str) -> TaskRoute:
+    """Accept harmless variations: text around the object, null for a default, details of the wrong type."""
+    start, end = raw.find("{"), raw.rfind("}")
+    data = json.loads(raw[start:end + 1]) if 0 <= start < end else ea.parse_json(raw)
+    if not isinstance(data, dict):
+        raise ValueError("不是 JSON 对象")
+    data = {key: value for key, value in data.items() if value is not None}
+    for key, kind in (("domains", str), ("missing_slots", dict)):
+        if key in data:
+            data[key] = [item for item in data[key] if isinstance(item, kind)] if isinstance(data[key], list) else []
+    # The chat surface never runs post-actions, so an unknown one must not sink the whole answer.
+    data.pop("post_actions", None) if not isinstance(data.get("post_actions"), list) else data.update(
+        post_actions=[item for item in data["post_actions"] if item in ("analyze", "save_to_workspace")])
+    return TaskRoute.model_validate(data)
+
+
+def _route_fault(exc: Exception) -> str:
+    """Which fields were wrong. Never the content itself, which may quote the conversation."""
+    if isinstance(exc, ValidationError):
+        return "；".join(f"{'.'.join(map(str, item['loc']))}: {item['type']}" for item in exc.errors()[:4])
+    return "不是有效的 JSON"
 
 
 async def router_node(state: dict) -> dict:
@@ -176,6 +231,9 @@ async def router_node(state: dict) -> dict:
     elif _router_shortcut(goal):
         mode = "react"
         route_info = {"mode": mode, "rationale": "单实体文献标识，一轮检索即可", "source": "shortcut"}
+    elif _bibliography_shortcut(goal, state):
+        mode = "react"
+        route_info = {"mode": mode, "rationale": "明确要求找指定数量的论文，直接进入检索", "source": "shortcut"}
     else:
         try:
             context = {key: state.get(key) for key in ToolContext.model_fields}
@@ -195,8 +253,8 @@ async def router_node(state: dict) -> dict:
                 route_info["user_goal"] = goal
                 goal = decision["resolved_goal"].strip()
                 route_info["resolved_goal"] = goal
-        except llm.AnalysisError:
-            return {"stop_reason": "需求理解暂不可用", "answer": "暂时无法理解本次请求，请重试。尚未发起论文检索。",
+        except llm.AnalysisError as exc:
+            return {"stop_reason": "需求理解暂不可用", "answer": f"这次没有开始检索：{exc.message}。可以点“重试原问题”再试一次。",
                     "llm_calls": state.get("llm_calls", 0) + 1,
                     "events": with_event(state, {"step": "route", "reason": "需求理解失败，未执行检索"})}
     route_info["requested"] = requested
@@ -1291,6 +1349,10 @@ def _release_local(task_id: str) -> None:
     channel = _CHANNELS.get(task_id)
     if channel is not None:
         channel.close()
+        # Existing subscribers hold the channel. Older reconnects use the persisted snapshot.
+        closed = [key for key, item in _CHANNELS.items() if item.closed]
+        for key in closed[:-32]:
+            _CHANNELS.pop(key, None)
 
 
 def _prepare_new(task_id: str, goal: str, year_from, year_to, auto_approve, mode, context, max_seconds, parent_task_id,
@@ -1330,9 +1392,11 @@ async def _prepare_resume(task_id: str, value) -> tuple[object, dict]:
         if nxt:
             return None, state
         raise TaskConflict("任务已结束，无需恢复")
-    except Exception:
-        store.release_claim(task_id, previous)
-        _release_local(task_id)
+    except (Exception, asyncio.CancelledError):
+        try:
+            store.release_claim(task_id, previous)
+        finally:
+            _release_local(task_id)
         raise
 
 
@@ -1340,13 +1404,14 @@ async def _run_segment(task_id: str, graph_input, max_seconds, recovering: bool 
     """执行一段图运行（直到完成或中断），逐节点心跳与广播，结束时落快照。"""
     channel = _CHANNELS.get(_runtime_id(task_id)) or _Channel()
     config = {"configurable": {"thread_id": task_id}, "recursion_limit": 128}
-    store.set_deadline(task_id, max_seconds)
-    meter = llm.UsageMeter()
-    if recovering:
-        prior = await asyncio.to_thread(get_task, task_id) or {}
-        meter.add(prior.get("tokens_used") or 0, 0)
-    meter_token = llm.attach_usage_meter(meter)
+    meter_token = None
     try:
+        store.set_deadline(task_id, max_seconds)
+        meter = llm.UsageMeter()
+        meter_token = llm.attach_usage_meter(meter)
+        if recovering:
+            prior = await asyncio.to_thread(get_task, task_id) or {}
+            meter.add(prior.get("tokens_used") or 0, 0)
         compiled = await graph()
         if isinstance(graph_input, dict):
             live_state = dict(graph_input)
@@ -1381,7 +1446,7 @@ async def _run_segment(task_id: str, graph_input, max_seconds, recovering: bool 
         await asyncio.to_thread(save_task, task_id, task_id, "done", payload)
         channel.publish({"type": "state", "task_id": task_id, "status": "done", "task": payload})
         return {"task_id": task_id, "status": "done", **payload}
-    except Exception as exc:
+    except (Exception, asyncio.CancelledError) as exc:
         message = str(exc)[:300] or type(exc).__name__
         try:
             current = await asyncio.to_thread(get_task, task_id) or {}
@@ -1392,9 +1457,12 @@ async def _run_segment(task_id: str, graph_input, max_seconds, recovering: bool 
         channel.publish({"type": "error", "task_id": task_id, "message": message})
         raise
     finally:
-        llm.detach_usage_meter(meter_token)
-        store.clear_deadline(task_id)
-        _release_local(task_id)
+        try:
+            if meter_token is not None:
+                llm.detach_usage_meter(meter_token)
+        finally:
+            store.clear_deadline(task_id)
+            _release_local(task_id)
 
 
 def _spawn(task_id: str, coro) -> None:

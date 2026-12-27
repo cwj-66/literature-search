@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import httpx
 
 from app.infrastructure.db import connection
+from app.services.knowledge_graph import concepts, paper_links
 from app.services.papers import library
 
 UNKNOWN = "论文未明确说明"
@@ -22,6 +23,8 @@ ALIASES = {
     "hallucination": "Hallucination",
     "hallucinations": "Hallucination",
 }
+PREPRINT = re.compile(r"^\s*(?:arxiv|corr\b)", re.IGNORECASE)
+REFERENCE_BATCH = 50
 UNRELIABLE = ("未知", "暂不可用", "已停用", "无法核验", "不完整", "缺少")
 HYPHEN = re.compile(r"[-_/]")
 
@@ -47,7 +50,7 @@ def canonical_keyword(term: str) -> str | None:
     text = _clean(term)
     if not text or text in (UNKNOWN, "未知"):
         return None
-    return ALIASES.get(text.casefold(), text)
+    return ALIASES.get(text.casefold()) or concepts.canonical(text) or text
 
 
 def expand_keywords(term: str) -> list[str]:
@@ -65,47 +68,34 @@ def expand_keywords(term: str) -> list[str]:
 
 
 def fallback_keywords(title: str, abstract: str | None, allowed: set[str] | None = None) -> list[str]:
-    from app.services.retrieval.similarity import keywords as extract
-
-    extra = {item.casefold() for item in (allowed or set())}
-    alias_labels = {value.casefold() for value in ALIASES.values()}
-    text = f"{title} {abstract or ''}"
-    folded = text.casefold()
-    candidates = list(extract(title, abstract))
-    for token in re.findall(r"[A-Za-z0-9\u4e00-\u9fff]+(?:[-_/][A-Za-z0-9\u4e00-\u9fff]+)+", text):
-        candidates.append(token)
-        candidates.extend(HYPHEN.split(token))
-    candidates.extend(key for key in ALIASES if key in folded)
-    seen, result = set(), []
-    for term in candidates:
-        source = term.casefold().strip()
-        hyphenated_alias = HYPHEN.search(term) and any(
-            (part := canonical_keyword(piece)) and part.casefold() in alias_labels for piece in HYPHEN.split(term)
-        )
-        for label in expand_keywords(term[:80]):
-            if label.casefold() in seen:
-                continue
-            is_phrase = len(source.split()) >= 2
-            if source not in ALIASES and label.casefold() not in extra and source not in extra and not hyphenated_alias and not is_phrase:
-                continue
-            seen.add(label.casefold())
-            result.append(label)
-    return result[:12]
+    """Topics for a paper without a saved analysis, taken literally from its title and abstract."""
+    return concepts.extract(title, abstract, allowed)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _save_query(local_id: str, status: str, message: str, edges: list[dict]) -> None:
+def _save_query(local_id: str, status: str, message: str, payload: dict) -> None:
     with connection() as db, db:
         db.execute(
             """INSERT INTO citation_queries (local_id, status, message, payload, queried_at)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(local_id) DO UPDATE SET status = excluded.status, message = excluded.message,
             payload = excluded.payload, queried_at = excluded.queried_at""",
-            (local_id, status, message, json.dumps({"edges": edges}, ensure_ascii=False), _now()),
+            (local_id, status, message, json.dumps(payload, ensure_ascii=False), _now()),
         )
+
+
+def _published(paper, payload: dict) -> str | None:
+    """Best available publication date, as YYYY-MM when the month is known."""
+    match = re.fullmatch(r"(\d{2})(0[1-9]|1[0-2])\.\d{4,5}", paper.arxiv_id or "")
+    if match and paper.year and abs(paper.year - 2000 - int(match[1])) <= 1:
+        return f"20{match[1]}-{match[2]}"
+    stamp = payload.get("published")
+    if isinstance(stamp, str) and re.match(r"\d{4}-\d{2}", stamp):
+        return stamp[:7]
+    return str(paper.year) if paper.year else None
 
 
 def _load_query(db, local_id: str):
@@ -147,6 +137,7 @@ def build(limit: int = 80, references: list[str] | None = None) -> dict:
         papers = []
         pending_fallback = []
         analyzed_terms = set()
+        reference_lists = {}
         for row in rows:
             paper = library.as_paper(row)
             key = "paper:" + paper.local_id
@@ -156,11 +147,16 @@ def build(limit: int = 80, references: list[str] | None = None) -> dict:
                 paper_aliases.append(alias[0])
             aliases[paper.local_id] = aliases[paper.id] = key
             author_ids = list(paper.author_ids)
+            query = _load_query(db, paper.local_id)
+            saved = _object(query["payload"]) if query else {}
+            reference_lists[key] = saved.get("references") if isinstance(saved.get("references"), list) else []
             nodes[key] = {
                 "id": key, "kind": "paper", "label": paper.title, "year": paper.year,
                 "paper_id": paper.id, "local_id": paper.local_id, "aliases": list(dict.fromkeys(paper_aliases)),
                 "url": paper.url, "authors": paper.authors, "author_ids": author_ids,
                 "abstract": paper.abstract, "venue": paper.venue, "sources": paper.sources,
+                "published": _published(paper, saved), "references_ready": "references" in saved,
+                "citation_count": saved.get("citation_count") if isinstance(saved.get("citation_count"), int) else paper.citation_count,
                 "provenance": "metadata", "analysis": None,
                 "citation_status": "not_queried", "citation_note": "尚未查询引用关系",
             }
@@ -174,7 +170,8 @@ def build(limit: int = 80, references: list[str] | None = None) -> dict:
                 else:
                     identity, origin = f"name:{_clean(name).casefold()}", "name_match"
                 edges.append({"source": key, "target": entity("author", name, identity, origin), "relation": "authored_by", "provenance": origin})
-            if paper.venue and paper.venue.strip():
+            # Every preprint shares the same server. That relates nothing, so it is not an entity.
+            if paper.venue and paper.venue.strip() and not PREPRINT.match(paper.venue):
                 venue = _clean(paper.venue)
                 edges.append({"source": key, "target": entity("venue", venue, venue.casefold()), "relation": "published_in", "provenance": "metadata"})
             result = db.execute("SELECT * FROM analysis_results WHERE local_id = ? ORDER BY generated_at DESC, result_id DESC LIMIT 1", (paper.local_id,)).fetchone()
@@ -206,7 +203,9 @@ def build(limit: int = 80, references: list[str] | None = None) -> dict:
             if not added:
                 pending_fallback.append((key, paper))
             papers.append(nodes[key])
-            _apply_citations(db, nodes[key], aliases, edges)
+        # Link citations only once every alias is known, whatever the import order was.
+        for paper in papers:
+            _apply_citations(db, paper, aliases, edges)
         for key, paper in pending_fallback:
             seen_terms = set()
             for label in fallback_keywords(paper.title, paper.abstract, analyzed_terms):
@@ -236,10 +235,38 @@ def build(limit: int = 80, references: list[str] | None = None) -> dict:
     paper_count = len(papers)
     scope = f"{'当前工作区' if references is not None else '本地最近入库'}的 {paper_count} 篇论文"
     return {
-        "nodes": list(nodes.values()), "edges": edges,
+        "nodes": list(nodes.values()), "edges": edges, **_relations(papers, nodes, edges, reference_lists, aliases),
         "total_papers": paper_count if references is not None else total,
         "missing_references": missing, "scope": scope,
     }
+
+
+def _relations(papers: list[dict], nodes: dict, edges: list[dict], reference_lists: dict, aliases: dict) -> dict:
+    """Paper-to-paper links with their evidence, the groups they form, and the works they cite."""
+    ids = [paper["id"] for paper in papers]
+    topics, authors = {key: [] for key in ids}, {key: {} for key in ids}
+    for edge in edges:
+        if edge["relation"] == "has_keyword":
+            topics[edge["source"]].append(nodes[edge["target"]]["label"])
+        elif edge["relation"] == "authored_by":
+            authors[edge["source"]][edge["target"]] = nodes[edge["target"]]["label"]
+    references = {
+        key: {ref["key"]: ref for ref in reference_lists.get(key) or [] if isinstance(ref, dict) and ref.get("key") and ref.get("title")}
+        for key in ids
+    }
+    # A reference that is itself in scope is a citation, handled as such.
+    in_scope = {ref["key"] for refs in references.values() for ref in refs.values() if any(item in aliases for item in ref.get("ids") or [])}
+    cites = {(edge["source"], edge["target"]) for edge in edges if edge["relation"] == "cites"}
+    similar = {(edge["source"], edge["target"]) for edge in edges if edge["relation"] == "similar"}
+    links = paper_links.link_papers(ids, cites, references, topics, authors, similar)
+    groups = paper_links.group_papers(ids, links, topics)
+    member = {key: group["id"] for group in groups for key in group["papers"]}
+    for paper in papers:
+        paper["topics"] = topics[paper["id"]]
+        paper["group"] = member.get(paper["id"])
+        paper["reference_count"] = len(references[paper["id"]])
+    return {"links": links, "groups": groups, "works": paper_links.works(references, in_scope),
+            "broad_topics": sorted({term for terms in topics.values() for term in terms} & concepts.BROAD)}
 
 
 def _apply_citations(db, paper: dict, aliases: dict, edges: list) -> None:
@@ -307,47 +334,71 @@ def _link_cached_edge(edge: dict, relation: str, aliases: dict, edges: list, que
     })
 
 
+def _reference(raw) -> dict | None:
+    """One upstream reference, reduced to what identifies and names it."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("title"), str) or not raw["title"].strip():
+        return None
+    title = _clean(raw["title"])
+    external = raw.get("externalIds") if isinstance(raw.get("externalIds"), dict) else {}
+    ids = []
+    if external.get("ArXiv"):
+        ids.append(f"arxiv:{external['ArXiv']}")
+    if external.get("DOI"):
+        ids.append(f"doi:{str(external['DOI']).lower()}")
+    if raw.get("paperId"):
+        ids.append(f"s2:{raw['paperId']}")
+    # Entries without an upstream identity can still be the same work.
+    key = f"s2:{raw['paperId']}" if raw.get("paperId") else "title:" + re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", title.casefold())
+    return {"key": key, "ids": ids, "paper_id": ids[0] if ids else None, "title": title,
+            "year": raw.get("year") if isinstance(raw.get("year"), int) else None,
+            "citation_count": raw.get("citationCount") if isinstance(raw.get("citationCount"), int) else None}
+
+
 async def fill_citations(references: list[str]) -> dict:
+    """Fetch reference lists in batches. They give both direct citations and shared references."""
     from app.services.retrieval import recommend, search
 
     papers, missing = await _papers(references)
     items = [{"id": ref, "title": ref, "status": "missing_id", "note": "这篇论文尚未入库，无法查询引用"} for ref in missing]
+
+    def record(paper, status, note, payload=None):
+        _save_query(paper.local_id, status, note, payload if payload is not None else _stored_payload(paper.local_id))
+        items.append({"id": paper.id, "title": paper.title, "status": status, "note": note})
+
+    ready = []
+    for paper in papers:
+        ref = recommend.s2_paper_ref(paper)
+        if ref:
+            ready.append((paper, ref))
+        else:
+            record(paper, "missing_id", "缺少可查询的论文标识，无法查询引用", {})
     if not search.semantic_enabled():
-        for paper in papers:
-            note = "引用信息暂不可用，不能判断当前范围内是否存在引用"
-            _save_query(paper.local_id, "failed", note, _stored_edges(paper.local_id))
-            items.append({"id": paper.id, "title": paper.title, "status": "failed", "note": note})
+        for paper, _ in ready:
+            record(paper, "failed", "引用信息暂不可用，不能判断当前范围内是否存在引用")
         return _summary(items)
-    timeout = httpx.Timeout(25.0, connect=10.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-        for paper in papers:
-            ref = recommend.s2_paper_ref(paper)
-            if not ref:
-                note = "缺少可查询的论文标识，无法查询引用"
-                _save_query(paper.local_id, "missing_id", note, [])
-                items.append({"id": paper.id, "title": paper.title, "status": "missing_id", "note": note})
+    async with httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=10.0), follow_redirects=True) as client:
+        for offset in range(0, len(ready), REFERENCE_BATCH):
+            batch = ready[offset:offset + REFERENCE_BATCH]
+            try:
+                rows = await search.fetch_s2_references(client, [ref for _, ref in batch])
+            except (search.SourceFailure, httpx.HTTPError) as exc:
+                note = getattr(exc, "message", "") or "引用信息获取失败，暂不可用"
+                for paper, _ in batch:
+                    record(paper, "failed", note)
                 continue
-            outgoing, out_error = await _links(search, client, ref, "references")
-            incoming, in_error = await _links(search, client, ref, "citations")
-            edges = [{"source": paper.id, "target": recommend.canonical_id(item)} for item in outgoing]
-            edges.extend({"source": recommend.canonical_id(item), "target": paper.id} for item in incoming)
-            if out_error and in_error:
-                note = "引用信息获取失败，暂不可用"
-                _save_query(paper.local_id, "failed", note, _stored_edges(paper.local_id))
-                status = "failed"
-            elif out_error or in_error:
-                note = "部分引用信息获取失败，已保留查到的引用"
-                _save_query(paper.local_id, "partial", note, edges or _stored_edges(paper.local_id))
-                status = "partial"
-            elif edges:
-                note = "已获取引用记录，图谱只显示当前范围内能够对应上的引用"
-                _save_query(paper.local_id, "linked", note, edges)
-                status = "linked"
-            else:
-                note = "已查询，当前返回的引用列表里没有可对应的论文；这不表示该论文一定没有引用"
-                _save_query(paper.local_id, "none_in_scope", note, [])
-                status = "none_in_scope"
-            items.append({"id": paper.id, "title": paper.title, "status": status, "note": note})
+            for (paper, _), row in zip(batch, rows):
+                if row is None:
+                    record(paper, "missing_id", "Semantic Scholar 尚未收录这篇论文", {})
+                    continue
+                found = [ref for ref in map(_reference, row.get("references") or []) if ref]
+                payload = {
+                    "references": found, "citation_count": row.get("citationCount"), "published": row.get("publicationDate"),
+                    "edges": [{"source": paper.id, "target": target} for ref in found for target in ref["ids"]],
+                }
+                if found:
+                    record(paper, "linked", "已获取引用记录，图谱只显示当前范围内能够对应上的引用", payload)
+                else:
+                    record(paper, "none_in_scope", "Semantic Scholar 没有这篇论文的参考文献记录；这不表示该论文一定没有引用", payload)
     return _summary(items)
 
 
@@ -382,21 +433,10 @@ async def _papers(references: list[str]):
     return await asyncio.to_thread(load)
 
 
-async def _links(search, client, ref: str, kind: str):
-    try:
-        return await search.fetch_s2_links(client, ref, kind), None
-    except search.SourceFailure as exc:
-        return [], exc.message
-    except httpx.HTTPError:
-        return [], "请求失败"
-
-
-def _stored_edges(local_id: str) -> list[dict]:
+def _stored_payload(local_id: str) -> dict:
     with connection() as db:
         row = _load_query(db, local_id)
-    payload = _object(row["payload"]) if row else {}
-    edges = payload.get("edges")
-    return edges if isinstance(edges, list) else []
+    return _object(row["payload"]) if row else {}
 
 
 def _summary(items: list[dict]) -> dict:

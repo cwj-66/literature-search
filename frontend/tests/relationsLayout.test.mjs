@@ -9,7 +9,7 @@ function loadModule(relative) {
   return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 }
 
-const { toggleSelection, parseSeeds, CATEGORY_ORDER, resolveFocus, assignSections, arrowOf, metricText } = await loadModule('../src/relationLayout.ts');
+const { networkRelation, toggleSelection, parseSeeds, CATEGORY_ORDER, resolveFocus, assignSections, arrowOf, metricText } = await loadModule('../src/relationLayout.ts');
 
 test('toggleSelection appends in order, removes on re-click, allows more than five picks without mutating', () => {
   let selected = [];
@@ -80,4 +80,14 @@ test('metricText keeps the three category metrics in distinct units', () => {
   assert.equal(metricText({ evidence: [{ type: 'co_citation' }] }, 'citation'), '间接引用（本次抽样）');
   assert.equal(metricText({ semantic_score: 0.8123 }, 'semantic'), '语义 0.81');
   assert.equal(metricText({ shared_keywords: ['a', 'b', 'c', 'd'] }, 'keyword'), '共同词 4 个');
+});
+
+test('only explicit directed citations receive arrows, regardless of strength', () => {
+  const link = { source: 'a', target: 'b', label: '', strength: 1, directed: true, type: 'cites' };
+  assert.equal(networkRelation(link), 'cites');
+  assert.equal(networkRelation({ ...link, category: 'semantic' }), 'similar');
+  assert.equal(networkRelation({ ...link, type: 'similar' }), 'similar');
+  assert.equal(networkRelation({ ...link, type: 'co_citation' }), 'indirect');
+  assert.equal(networkRelation({ ...link, directed: false }), 'other');
+  assert.equal(networkRelation({ ...link, type: 'unknown' }), 'other');
 });

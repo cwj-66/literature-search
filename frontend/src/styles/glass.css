@@ -1,0 +1,87 @@
+/* Liquid glass (see src/glass/liquidGlass.ts). Used only on floating controls and primary actions:
+   the question capsule, send, "new message", confirm and new-conversation. Never on content containers.
+   Glass and every ancestor must avoid filter, opacity < 1 at rest, mask and mix-blend-mode. */
+
+.lg {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--ink);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 10px 26px -10px rgb(15 35 70 / 28%), 0 1px 3px rgb(15 35 70 / 12%);
+  transition: transform 340ms cubic-bezier(.18, .8, .22, 1.24), box-shadow 220ms var(--ease-out);
+  will-change: transform;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg__warp {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  border-radius: inherit;
+  background: rgb(255 255 255 / 34%);
+  -webkit-backdrop-filter: blur(6px) saturate(175%);
+  backdrop-filter: blur(6px) saturate(175%);
+  box-shadow: inset 0 0 0 .5px rgb(255 255 255 / 70%), inset 0 1px 3px rgb(255 255 255 / 55%), inset 0 -1px 2px rgb(15 35 70 / 10%);
+  transition: background-color 200ms ease;
+}
+.lg__rim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: linear-gradient(var(--lg-angle, 135deg),
+    rgb(255 255 255 / 0%) 0%, rgb(255 255 255 / 30%) var(--lg-mid, 33%),
+    rgb(255 255 255 / calc(var(--lg-hi, .4) + .3)) 66%, rgb(255 255 255 / 0%) 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+.lg__label { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: var(--s2); }
+.lg:focus-visible { outline: 3px solid rgb(var(--accent-rgb) / 45%); outline-offset: 3px; box-shadow: 0 10px 26px -10px rgb(15 35 70 / 28%); }
+.lg:active:not(:disabled) { transition-duration: 120ms, 220ms; }
+.lg:disabled { cursor: not-allowed; box-shadow: 0 4px 12px -6px rgb(15 35 70 / 18%); }
+.lg:disabled .lg__label { opacity: .5; }
+@media (hover: hover) and (pointer: fine) {
+  .lg:not(:disabled):hover .lg__warp { background: rgb(255 255 255 / 46%); }
+  .lg:not(:disabled):hover { box-shadow: 0 16px 34px -12px rgb(15 35 70 / 32%), 0 2px 4px rgb(15 35 70 / 12%); }
+}
+
+/* Accent glass: the primary action. White ground washes a light tint out, so the base stays dense. */
+.lg--accent { color: var(--on-accent); text-shadow: 0 1px 8px rgb(10 30 70 / 30%); }
+.lg--accent .lg__warp { background: rgb(var(--accent-rgb) / 88%); }
+@media (hover: hover) and (pointer: fine) {
+  .lg--accent:not(:disabled):hover .lg__warp { background: rgb(26 68 166 / 94%); }
+}
+.lg--accent:disabled { text-shadow: none; }
+.lg--accent:disabled .lg__warp { background: rgb(var(--accent-rgb) / 30%); }
+
+/* Sheet glass: a large, quiet capsule that text sits in (the composer). */
+.lg--sheet { color: var(--ink); cursor: text; }
+.lg--sheet .lg__warp { background: rgb(255 255 255 / 74%); }
+@media (hover: hover) and (pointer: fine) {
+  .lg--sheet:hover .lg__warp, .lg--sheet:not(:disabled):hover .lg__warp { background: rgb(255 255 255 / 80%); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .lg__warp { background: var(--sheet-solid); -webkit-backdrop-filter: none; backdrop-filter: none !important; }
+  .lg--accent .lg__warp { background: var(--accent); }
+}
+@media (prefers-contrast: more) {
+  .lg__warp { background: var(--sheet-solid); box-shadow: inset 0 0 0 1px var(--line-strong); }
+  .lg--accent .lg__warp { background: var(--accent); }
+}

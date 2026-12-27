@@ -108,7 +108,10 @@ class AgentRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.env.start()
         self.llm_guard = patch("app.infrastructure.llm.complete", new=AsyncMock(side_effect=llm.AnalysisError("模型调用失败")))
         self.llm_guard.start()
-        self.route_guard = patch("app.agents.agent._llm_route", new=AsyncMock(return_value={"mode": "plan", "rationale": "测试计划恢复", "research_intent": "auto"}))
+        # Chat routing now forces discovery. Exercise the plan checkpoint path explicitly.
+        self.route_guard = patch.object(agent, "router_node", new=AsyncMock(return_value={
+            "mode": "plan", "research_intent": "auto", "task_kind": "research",
+        }))
         self.route_guard.start()
         await agent.reset_graph()
 
@@ -197,7 +200,10 @@ class ResearchApiTests(unittest.IsolatedAsyncioTestCase):
         self.env.start()
         self.llm_guard = patch("app.infrastructure.llm.complete", new=AsyncMock(side_effect=llm.AnalysisError("模型调用失败")))
         self.llm_guard.start()
-        self.route_guard = patch("app.agents.agent._llm_route", new=AsyncMock(return_value={"mode": "plan", "rationale": "测试计划恢复", "research_intent": "auto"}))
+        # Chat routing now forces discovery. Exercise the plan checkpoint path explicitly.
+        self.route_guard = patch.object(agent, "router_node", new=AsyncMock(return_value={
+            "mode": "plan", "research_intent": "auto", "task_kind": "research",
+        }))
         self.route_guard.start()
         agent._GRAPH = None
         agent._CHECKPOINTER = None

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Button, Dropdown, Tooltip, message } from "antd";
-import { BookOutlined, CheckOutlined, PlusOutlined } from "@ant-design/icons";
+import { CheckOutlined, DownOutlined, PlusOutlined, StarFilled, StarOutlined } from "@ant-design/icons";
 import { useLocation } from "react-router-dom";
 import { importPaper } from "../api";
 import { findKey, projects, useProjects } from "../projects";
@@ -15,7 +15,7 @@ function snapshotOf(paper: Paper) {
   };
 }
 
-export function CollectButton({ paper, onSaved, size = "small", iconOnly }: { paper: Paper; onSaved?: (paper: Paper) => void; size?: "small" | "middle"; iconOnly?: boolean }) {
+export function CollectButton({ paper, onSaved, size = "small", iconOnly, compact }: { paper: Paper; onSaved?: (paper: Paper) => void; size?: "small" | "middle"; iconOnly?: boolean; compact?: boolean }) {
   const location = useLocation();
   const ctx = workspaceContext(location.pathname, location.search);
   const { projects: list, current } = useProjects();
@@ -24,10 +24,11 @@ export function CollectButton({ paper, onSaved, size = "small", iconOnly }: { pa
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const collected = Boolean(findKey(target, paper));
+  // A cited reference is known by its title alone; without a snapshot the server looks up the rest.
   async function collectTo(projectId: string, projectName: string) {
     setLoading(true); setError("");
     try {
-      const { paper: saved } = await importPaper(paper.id, snapshotOf(paper));
+      const { paper: saved } = await importPaper(paper.id, paper.authors.length || paper.abstract ? snapshotOf(paper) : undefined);
       projects.addTo(projectId, saved);
       if (!target) message.success(`已收藏到「${projectName}」`);
       onSaved?.(saved);
@@ -40,17 +41,18 @@ export function CollectButton({ paper, onSaved, size = "small", iconOnly }: { pa
     const scope = target;
     async function save() { await collectTo(scope.id, scope.name); }
     if (collected) {
+      if (compact) return <Tooltip title={`已在「${target.name}」`}><span className="saved-mark"><StarFilled aria-hidden />已收藏</span></Tooltip>;
       if (iconOnly) return <Tooltip title={`已在「${target.name}」`}><span className="saved-mark saved-mark-icon" role="img" aria-label={`已在「${target.name}」`}><CheckOutlined /></span></Tooltip>;
       return <span className="saved-mark"><CheckOutlined aria-hidden />已在「{target.name}」</span>;
     }
     if (iconOnly) return <span className="import-action">
       <Tooltip title={`收藏到「${target.name}」`}>
-        <Button size={size} type="text" aria-label={`收藏到「${target.name}」`} icon={<BookOutlined />} loading={loading} onClick={save} />
+        <Button size={size} type="text" aria-label={`收藏到「${target.name}」`} icon={<StarOutlined />} loading={loading} onClick={save} />
       </Tooltip>
       {error ? <span className="inline-error" role="alert">{error}</span> : null}
     </span>;
     return <span className="import-action">
-      <Button size={size} icon={<BookOutlined />} loading={loading} onClick={save}>收藏到「{target.name}」</Button>
+      <Button size={size} icon={<StarOutlined />} loading={loading} onClick={save} title={`收藏到「${target.name}」`}>{compact ? "收藏" : `收藏到「${target.name}」`}</Button>
       {error ? <span className="inline-error" role="alert">{error}</span> : null}
     </span>;
   }
@@ -62,9 +64,13 @@ export function CollectButton({ paper, onSaved, size = "small", iconOnly }: { pa
     })),
     { key: "__new__", icon: <PlusOutlined />, label: "新建工作区并收藏" },
   ];
+  const saved = compact && list.some(project => findKey(project, paper));
   const button = iconOnly
-    ? <Button size={size} type="text" aria-label="收藏" icon={<BookOutlined />} loading={loading} />
-    : <Button size={size} icon={<BookOutlined />} loading={loading}>收藏</Button>;
+    ? <Button size={size} type="text" aria-label="收藏" icon={<StarOutlined />} loading={loading} />
+    : <Button size={size} className={saved ? "is-collected" : undefined} title="选择收藏到的工作区"
+        icon={saved ? <StarFilled /> : <StarOutlined />} loading={loading}>
+        {saved ? "已收藏" : "收藏"}{compact ? <DownOutlined aria-hidden /> : null}
+      </Button>;
   return <Dropdown trigger={["click"]} menu={{
     items,
     onClick: ({ key }) => {

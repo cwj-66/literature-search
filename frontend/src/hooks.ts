@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-export function useSessionState<T>(key: string, initial: T) {
+export function useSessionState<T>(key: string, initial: T, validate?: (value: T) => boolean) {
   const [value, setValue] = useState<T>(() => {
     try {
       const stored = sessionStorage.getItem(key);
-      return stored ? JSON.parse(stored) as T : initial;
+      const parsed = stored ? JSON.parse(stored) as T : initial;
+      return validate && !validate(parsed) ? initial : parsed;
     } catch {
       return initial;
     }

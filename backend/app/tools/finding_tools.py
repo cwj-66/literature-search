@@ -111,7 +111,7 @@ async def search_candidates(args: SearchArgs) -> dict:
     try:
         # Keep completed providers and streamed candidates if another provider
         # spends too long retrying. Closing the iterator cancels pending workers.
-        async with asyncio.timeout(65):
+        async with asyncio.timeout(25):
             async for result in search.search_papers_stream(args.query, 1, 12, "relevance", "all", args.year_from, args.year_to):
                 pass
     except TimeoutError:

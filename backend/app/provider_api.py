@@ -49,11 +49,8 @@ async def save_settings(payload:ProviderSettings):
     values=payload.model_dump(exclude_none=True)
     for field in ['llm_base','embedding_base']:
         if field not in values:continue
-        try:
-            parsed=urlsplit(values[field]);port=parsed.port
-        except ValueError:
-            raise HTTPException(400,'API 地址格式无效') from None
-        if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or port not in (None,443):
+        parsed=urlsplit(values[field])
+        if parsed.scheme!='https' or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.port not in (None,443):
             raise HTTPException(400,'API 地址需使用不含账号、查询参数的 HTTPS 地址')
         if enabled() and parsed.hostname not in HOSTS and not parsed.hostname.endswith('.maas.aliyuncs.com'):
             raise HTTPException(400,'托管实例支持官方服务地址；自定义网关请使用自行部署的实例')

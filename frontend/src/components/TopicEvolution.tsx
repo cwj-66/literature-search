@@ -41,13 +41,13 @@ export function TopicEvolution({ references, onExploreTheme }: {
           <ul className="kg-pick-list">{themes.map(theme => <li key={theme.id}>
             <div>
               <strong>{theme.name || theme.keywords[0] || "未命名主题"}</strong>
-              <span>{theme.keywords.join("、") || "无关键词"}{years.length ? ` · ${years.map(year => `${year}年 ${theme.by_year[String(year)] ?? 0}篇`).join("，")}` : ""}</span>
+              <span>{theme.keywords.join("、") || "无关键词"}{years.length ? `，${years.map(year => `${year}年 ${theme.by_year[String(year)] ?? 0}篇`).join("，")}` : ""}</span>
             </div>
             <button type="button" onClick={() => onExploreTheme(theme)}>在关系网中查看</button>
           </li>)}</ul>
         </> : <>
-          <div className="kg-section-heading"><h3>研究热点四象限</h3><span className="kg-data-note">横轴：Callon 中心度 · 纵轴：Callon 密集度 · 点大小：论文数</span></div>
-          <div className="kg-quadrant-legend">{quadrants.map(q => <span key={q} className="kg-quadrant-chip"><i style={{ background: QUADRANT_META[q].color }} />{QUADRANT_META[q].label} · {themes.filter(t => t.quadrant === q).length} 个</span>)}</div>
+          <div className="kg-section-heading"><h3>研究热点四象限</h3><span className="kg-data-note">横轴：Callon 中心度；纵轴：Callon 密集度；点大小：论文数</span></div>
+          <div className="kg-quadrant-legend">{quadrants.map(q => <span key={q} className="kg-quadrant-chip"><i style={{ background: QUADRANT_META[q].color }} />{QUADRANT_META[q].label}，{themes.filter(t => t.quadrant === q).length} 个</span>)}</div>
           {quadOption ? <EChart option={quadOption} height={400} ariaLabel="研究热点四象限图" onClick={pickTheme} /> : null}
         </>}
         {riverOption ? <>

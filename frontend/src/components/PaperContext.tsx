@@ -31,7 +31,7 @@ function LibraryDrawer({ open, onClose, current, from }: { open: boolean; onClos
           const active = id === current || paper.id === current;
           return <Link key={id} to={paperLocation(id, from)} onClick={onClose} aria-current={active ? "page" : undefined}>
             <strong>{paper.title}</strong>
-            <span>{[paper.year, paper.authors[0]].filter(Boolean).join(" · ") || "信息缺失"}</span>
+            <span>{[paper.year, paper.authors[0]].filter(Boolean).join("，") || "信息缺失"}</span>
           </Link>;
         })}
         {data.total > 20 ? <Pagination simple size="small" current={page} pageSize={20} total={data.total} onChange={setPage} /> : null}

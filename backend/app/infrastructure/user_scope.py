@@ -108,13 +108,7 @@ async def workers():
                             if task:await analysis.run_task(task)
                         elif kind=='processing':
                             await qa_index.run_one()
-                            local_id=await asyncio.to_thread(processing._claim)
-                            if local_id:
-                                try:
-                                    result=await processing.process(local_id)
-                                    await asyncio.to_thread(processing._finish,local_id,result['status'],result.get('message'),result.get('source_url'))
-                                except Exception:
-                                    await asyncio.to_thread(processing._finish,local_id,'failed','论文处理失败，可重试')
+                            await processing.run_one()
                         elif kind=='fields':
                             await fields.run_one()
                             await evolution.run_report()

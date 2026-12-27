@@ -2,12 +2,12 @@ import { lazy, Suspense } from "react";
 import { Button, ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
+import SearchPage from "./pages/SearchPage";
 import { AppLayout } from "./components/AppLayout";
 import { antdTheme } from "./theme";
 
 const HomePage = lazy(() => import("./pages/HomePage"));
 const WorkspaceHome = lazy(() => import("./pages/workspace/HomePage"));
-const SearchPage = lazy(() => import("./pages/SearchPage"));
 const LibraryPage = lazy(() => import("./pages/LibraryPage"));
 const PaperPage = lazy(() => import("./pages/PaperPage"));
 const RecommendPage = lazy(() => import("./pages/RecommendPage"));

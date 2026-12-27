@@ -1,6 +1,9 @@
 """Persistent local analysis library; no external URLs are fetched directly."""
 
+import json
+import logging
 import re
+import sqlite3
 from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
@@ -9,6 +12,8 @@ from app.infrastructure.db import connection
 from app.schemas import LocalPaperOut, PaperOut
 from app.services.papers import ccf
 from app.services.papers.paper_merge import combine, identity_keys
+
+log = logging.getLogger(__name__)
 
 
 def normalize_reference(value: str) -> str:
@@ -86,7 +91,30 @@ def get_paper(ref: str) -> LocalPaperOut | None:
         return as_paper(row) if row else None
 
 
-def save_paper(paper: PaperOut, reference: str, *, document: dict | None = None) -> tuple[LocalPaperOut, bool]:
+def _merge_related(db, old, target, paper_id):
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ("paper_fields", "field_identifications", "paper_processing", "relation_snapshots"):
+        if table in tables:
+            db.execute(f"UPDATE OR IGNORE {table} SET local_id=? WHERE local_id=?", (target, old))
+    if "paper_documents" in tables:
+        from app.services.papers import documents
+        from app.services.retrieval import qa_index
+        documents._ensure(db)
+        moved = db.execute("UPDATE OR IGNORE paper_documents SET local_id=? WHERE local_id=?", (target, old))
+        if moved.rowcount:
+            doc = db.execute("SELECT text, structure FROM paper_documents WHERE local_id=?", (target,)).fetchone()
+            qa_index.enqueue_in_transaction(db, target, paper_id, doc["text"], json.loads(doc["structure"] or "null"))
+            db.execute("DELETE FROM qa_index_jobs WHERE local_id=?", (old,))
+            for table in ("paper_chunks", "qa_parent_chunks"):
+                if table in tables:
+                    db.execute(f"UPDATE {table} SET local_id=? WHERE local_id=?", (target, old))
+    if "vector_papers" in tables:
+        moved = db.execute("UPDATE OR IGNORE vector_papers SET paper_id=? WHERE paper_id=?", (target, old))
+        if moved.rowcount:
+            db.execute("UPDATE vector_chunks SET paper_id=? WHERE paper_id=?", (target, old))
+
+
+def save_paper(paper: PaperOut, reference: str, *, document: dict | None = None, workspace_id: str | None = None) -> tuple[LocalPaperOut, bool]:
     paper = ccf.annotate(paper)
     keys = identity_keys(paper) | {paper.id, reference}
     with connection() as db, db:
@@ -103,6 +131,8 @@ def save_paper(paper: PaperOut, reference: str, *, document: dict | None = None)
             keys.update(r[0] for r in db.execute("SELECT key FROM paper_keys WHERE local_id = ?", (row["local_id"],)))
         db.execute("INSERT INTO papers VALUES (?, ?, ?) ON CONFLICT(local_id) DO UPDATE SET data = excluded.data", (local_id, paper.model_dump_json(), imported_at))
         for row in rows[1:]:
+            keys.add(row["local_id"])
+            _merge_related(db, row["local_id"], local_id, paper.id)
             db.execute("""INSERT OR IGNORE INTO workspace_papers (workspace_id, local_id, added_at)
                 SELECT workspace_id, ?, added_at FROM workspace_papers WHERE local_id = ?""",
                 (local_id, row["local_id"]))
@@ -113,6 +143,10 @@ def save_paper(paper: PaperOut, reference: str, *, document: dict | None = None)
         keys.update(identity_keys(paper))
         keys.add(paper.id)
         db.executemany("INSERT OR REPLACE INTO paper_keys VALUES (?, ?)", ((key, local_id) for key in keys))
+        if workspace_id:
+            stamp = datetime.now(timezone.utc).isoformat()
+            db.execute("INSERT OR IGNORE INTO workspaces VALUES (?, ?, ?)", (workspace_id, workspace_id, stamp))
+            db.execute("INSERT OR IGNORE INTO workspace_papers VALUES (?, ?, ?)", (workspace_id, local_id, stamp))
         if document is not None:
             # Uploaded text is visible before either background worker can claim this paper.
             from app.services.papers import documents
@@ -142,3 +176,43 @@ def list_papers(page: int, page_size: int) -> dict:
         total = db.execute("SELECT COUNT(*) FROM papers").fetchone()[0]
         rows = db.execute("SELECT * FROM papers ORDER BY imported_at DESC, local_id LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size)).fetchall()
         return {"papers": [as_paper(row) for row in rows], "total": total, "page": page, "page_size": page_size}
+
+
+def delete_paper(ref: str) -> dict:
+    """Delete one library paper from every workspace, including derived local data."""
+    paper = get_paper(ref)
+    if paper is None:
+        raise LookupError("论文不存在或已删除")
+    local_id, paper_id = paper.local_id, paper.id
+    try:
+        from app.tools import index_paper
+        index_paper.drop_vectors(local_id)
+    except Exception:
+        log.exception("vector cleanup failed while deleting %s", local_id)
+    with connection() as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+        def cleanup(table: str, sql: str, params: tuple) -> None:
+            if table in tables:
+                db.execute(sql, params)
+
+        # FTS has no foreign key; remove its rows before removing the chunks they point at.
+        if "paper_fts" in tables and "paper_chunks" in tables:
+            db.execute(
+                """DELETE FROM paper_fts WHERE paper_id = ? OR chunk_id IN
+                   (SELECT chunk_id FROM paper_chunks WHERE paper_id = ? OR local_id = ?)""",
+                (paper_id, paper_id, local_id),
+            )
+        cleanup("paper_chunks", "DELETE FROM paper_chunks WHERE paper_id = ? OR local_id = ?", (paper_id, local_id))
+        cleanup("qa_parent_chunks", "DELETE FROM qa_parent_chunks WHERE paper_id = ? OR local_id = ?", (paper_id, local_id))
+        cleanup("qa_index_jobs", "DELETE FROM qa_index_jobs WHERE local_id = ? OR paper_id = ?", (local_id, paper_id))
+        cleanup("paper_documents", "DELETE FROM paper_documents WHERE local_id = ? OR paper_id = ?", (local_id, paper_id))
+        cleanup("paper_processing", "DELETE FROM paper_processing WHERE local_id = ?", (local_id,))
+        cleanup("paper_relations", "DELETE FROM paper_relations WHERE source_local_id = ?", (local_id,))
+        cleanup("citation_queries", "DELETE FROM citation_queries WHERE local_id = ?", (local_id,))
+        cleanup("vector_chunks", "DELETE FROM vector_chunks WHERE paper_id = ?", (local_id,))
+        cleanup("vector_papers", "DELETE FROM vector_papers WHERE paper_id = ?", (local_id,))
+        # paper_keys, workspace_papers, analysis_*, relation_* and field rows cascade from papers.
+        db.execute("DELETE FROM papers WHERE local_id = ?", (local_id,))
+    return {"paper_id": local_id, "status": "deleted"}

@@ -1,5 +1,5 @@
 import { pageTitle } from "../presentation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Select, Skeleton } from "antd";
 import { CloseOutlined } from "@ant-design/icons";
 import { useLocation, useSearchParams } from "react-router-dom";
@@ -11,7 +11,6 @@ import { ExternalLinks, paperFacts } from "../components/PaperRow";
 import { fetchPaper } from "../api";
 import { useMediaQuery } from "../hooks";
 import type { AnalysisResult, Paper } from "../types";
-import { SOURCE_LABEL } from "../types";
 import { safeReturn } from "../workspace";
 
 function Authors({ authors }: { authors: string[] }) {
@@ -48,9 +47,15 @@ export default function PaperPage() {
   const { current } = useProjects();
   const projectKey = paper ? findKey(current, paper) : "";
   useEffect(() => { if (paper) projects.open(paper); }, [paper?.id, paper?.local_id]);
+  const refresh = useRef<AbortController>();
+  useEffect(() => () => refresh.current?.abort(), [id, retry]);
   const refreshPaper = useCallback(() => {
     if (!id) return;
-    fetchPaper(id).then(data => {
+    refresh.current?.abort();
+    const controller = new AbortController();
+    refresh.current = controller;
+    fetchPaper(id, controller.signal).then(data => {
+      if (controller.signal.aborted) return;
       setPaper(current => current ? data : current);
       window.dispatchEvent(new Event("library-changed"));
     }).catch(() => undefined);
@@ -69,7 +74,7 @@ export default function PaperPage() {
     setLoading(true);
     setError("");
     fetchPaper(id, controller.signal)
-      .then(data => setPaper(data))
+      .then(data => { if (!controller.signal.aborted) setPaper(data); })
       .catch((err: Error) => {
         if (controller.signal.aborted) return;
         setError(err.message || "论文详情加载失败");
@@ -81,13 +86,12 @@ export default function PaperPage() {
   const aside = wide && Boolean(result);
   return <>
     {id ? <PaperContext id={id} from={back} /> : null}
-    <main className={`page paper-page${aside ? " has-aside" : ""}`}>
+    <main className={`page paper-page${aside ? " has-aside" : wide ? " is-wide" : ""}`}>
       {loading ? <div className="reading-column"><Skeleton active title={{ width: "80%" }} paragraph={{ rows: 6 }} /></div> : null}
       {error ? <Alert type="error" showIcon message={error} action={<Button size="small" onClick={() => setRetry(v => v + 1)}>重试</Button>} /> : null}
       {paper ? <div className="paper-layout">
         <article className={`reading-column${skim.on ? skim.tones.map(t => ` skim-${t}`).join("") : ""}`}>
           <header className="paper-header">
-            <p className="paper-kicker">{paper.sources.map(s => SOURCE_LABEL[s] ?? s).join(" · ") || "论文"}</p>
             <h1 className="paper-heading">{paper.title}</h1>
             <Authors authors={paper.authors} />
             <p className="paper-facts">{paperFacts(paper).map(item => <span key={item}>{item}</span>)}</p>

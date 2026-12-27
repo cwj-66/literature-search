@@ -8,38 +8,38 @@ import type { ThemeConfig } from "antd";
  * plain CSS and antd components can never drift apart.
  *
  * Rules of the system:
- *  - Colour: cool paper neutrals + Prussian ink blue. Data hues are muted
+ *  - Colour: warm paper ground, white sheets, deep teal accent. Data hues are muted
  *    pigments so graphs stay readable during long sessions.
- *  - Radius: control 7, panel 10, sheet 14, pill 999 (never ad-hoc values in CSS).
+ *  - Radius: control 8, panel 12, sheet 18, pill 999 (never ad-hoc values in CSS).
  *  - Elevation: hairlines first; shadows only for floating layers.
  *  - Motion: 120–420ms, one emphasized ease-out curve, reduced-motion aware.
  */
 export const tokens = {
   /* Surfaces */
-  bg: "#eceff3",
+  bg: "#f6f5f1",
   surface: "#ffffff",
-  surfaceMuted: "#f8f9fb",
-  subtle: "#f1f3f6",
-  subtleStrong: "#e5e9ef",
+  surfaceMuted: "#f6f5f1",
+  subtle: "#f1efea",
+  subtleStrong: "#eceae4",
 
   /* Ink scale */
-  ink: "#13203a",
-  text: "#2c3850",
-  muted: "#55617a",
-  faint: "#646f86",
-  placeholder: "#707a8f",
+  ink: "#14232b",
+  text: "#3d4a52",
+  muted: "#606c73",
+  faint: "#606c73",
+  placeholder: "#667179",
 
   /* Hairlines */
-  line: "#e0e4ea",
-  lineStrong: "#cbd2dc",
+  line: "#dedfd9",
+  lineStrong: "#c8cfc9",
 
-  /* Brand (Prussian ink) */
-  brand: "#24479e",
-  brandHover: "#1d3b86",
-  brandActive: "#172f6c",
-  brandSoft: "#e8edf8",
-  brandTint: "#f3f6fb",
-  brandBorder: "#b7c5e6",
+  /* Brand (Deep teal) */
+  brand: "#1f4a52",
+  brandHover: "#173e46",
+  brandActive: "#123038",
+  brandSoft: "#e3eceb",
+  brandTint: "#f3f7f6",
+  brandBorder: "#b8cbc9",
 
   /* Semantic */
   success: "#1f7a4d",
@@ -51,9 +51,9 @@ export const tokens = {
   danger: "#ad3128",
   dangerSoft: "#fbefed",
   dangerBorder: "#f0c4bf",
-  info: "#24479e",
-  infoSoft: "#e8edf8",
-  infoBorder: "#b7c5e6",
+  info: "#1f4a52",
+  infoSoft: "#e3eceb",
+  infoBorder: "#b8cbc9",
 
   /* Data-viz pigments (shared by graph legend, highlights, tags) */
   vizBlue: "#2f5db8",
@@ -64,12 +64,11 @@ export const tokens = {
   vizTeal: "#0f7c74",
 
   fonts: {
-    ui: '"Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif',
-    read: 'Georgia, "Iowan Old Style", "Noto Serif SC", "Source Han Serif SC", "Songti SC", SimSun, serif',
+    ui: '"Inter", "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif',
     mono: '"Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
   },
 
-  radius: { xs: 3, sm: 5, md: 7, lg: 10, xl: 14, card: 10, pill: 999 },
+  radius: { xs: 4, sm: 6, md: 8, lg: 12, xl: 18, card: 14, pill: 999 },
   control: 36,
   controlLg: 44,
   controlSm: 28,
@@ -80,8 +79,8 @@ export const tokens = {
     md: "0 8px 20px -10px rgba(19, 32, 58, .18), 0 2px 5px -2px rgba(19, 32, 58, .06)",
     lg: "0 20px 40px -18px rgba(19, 32, 58, .28), 0 6px 14px -8px rgba(19, 32, 58, .08)",
     pop: "0 22px 48px -20px rgba(19, 32, 58, .30), 0 6px 14px -8px rgba(19, 32, 58, .08)",
-    brand: "0 6px 16px -10px rgba(36, 71, 158, .7)",
-    focus: "0 0 0 3px rgba(36, 71, 158, .2)",
+    brand: "0 8px 20px -10px rgba(31, 74, 82, .65)",
+    focus: "0 0 0 3px rgba(31, 74, 82, .22)",
   },
 };
 
@@ -124,7 +123,7 @@ export const cssVars: Record<string, string> = {
   "--viz-green": tokens.vizGreen,
   "--viz-teal": tokens.vizTeal,
   "--font-ui": tokens.fonts.ui,
-  "--font-read": tokens.fonts.read,
+  "--font-read": tokens.fonts.ui,
   "--font-mono": tokens.fonts.mono,
   "--radius-xs": `${tokens.radius.xs}px`,
   "--radius-sm": `${tokens.radius.sm}px`,
@@ -199,7 +198,7 @@ export const antdTheme: ThemeConfig = {
     controlHeight: tokens.control,
     controlHeightLG: tokens.controlLg,
     controlHeightSM: tokens.controlSm,
-    controlOutline: "rgba(36, 71, 158, .16)",
+    controlOutline: "rgba(31, 74, 82, .16)",
     controlOutlineWidth: 3,
     lineWidth: 1,
     wireframe: false,
@@ -209,7 +208,7 @@ export const antdTheme: ThemeConfig = {
     motionDurationFast: "0.12s",
     motionDurationMid: "0.2s",
     motionDurationSlow: "0.3s",
-    motionEaseOut: "cubic-bezier(.16, 1, .3, 1)",
+    motionEaseOut: "cubic-bezier(.23, 1, .32, 1)",
     motionEaseInOut: "cubic-bezier(.4, 0, .2, 1)",
   },
   components: {
@@ -242,7 +241,7 @@ export const antdTheme: ThemeConfig = {
       optionActiveBg: tokens.subtle,
       borderRadius: tokens.radius.md,
       borderRadiusLG: tokens.radius.lg,
-      controlOutline: "rgba(36, 71, 158, .16)",
+      controlOutline: "rgba(31, 74, 82, .16)",
     },
     Segmented: {
       itemSelectedBg: tokens.surface,

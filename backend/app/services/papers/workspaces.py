@@ -52,7 +52,7 @@ def require(workspace_id: str) -> None:
 
 def list_workspaces() -> list[dict]:
     with connection() as db:
-        return [dict(row) for row in db.execute("SELECT id AS workspace_id, name FROM workspaces ORDER BY created_at, id")]
+        return [dict(row) for row in db.execute("SELECT id AS workspace_id, name, created_at FROM workspaces ORDER BY created_at, id")]
 
 
 def add(workspace_id: str, local_id: str) -> bool:

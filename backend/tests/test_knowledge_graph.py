@@ -203,36 +203,76 @@ class KnowledgeGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(similars), 1)
         self.assertEqual(library.list_papers(1, 20)["total"], 2)
 
-    async def test_fill_citations_keeps_direction_and_does_not_import_or_call_model(self):
-        from app.infrastructure import llm
+    async def fill(self, papers, rows):
+        """Fill citations with a stubbed upstream batch: one row per paper, or an exception."""
         from app.services.retrieval import search
 
-        left, right = self.paper(1), self.paper(2)
-        outside = PaperOut(id="arxiv:9999.00001", title="Outside", arxiv_id="9999.00001")
-        cited = PaperOut(id=right.id, title=right.title, arxiv_id=right.arxiv_id)
-
-        async def links(_client, _ref, kind):
-            if kind == "references":
-                return [cited, outside]
-            raise search.SourceFailure("被引列表暂不可用")
-
+        fetch = unittest.mock.AsyncMock(side_effect=rows if isinstance(rows, Exception) else None, return_value=rows)
         with patch("app.infrastructure.llm.complete", new=unittest.mock.AsyncMock(side_effect=AssertionError("graph must not call the model"))), \
-                patch("app.services.retrieval.search.fetch_s2_links", new=links), \
+                patch("app.services.retrieval.search.fetch_s2_references", new=fetch), \
                 patch("app.services.retrieval.search.semantic_enabled", return_value=True):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-                opened = await client.post("/api/knowledge-graph", json=[left.id, right.id])
-                self.assertEqual(opened.status_code, 200)
-                llm.complete.assert_not_called()
-                filled = await client.post("/api/knowledge-graph/citations", json={"paper_ids": [left.id, right.id]})
+                filled = await client.post("/api/knowledge-graph/citations", json={"paper_ids": [p.id for p in papers]})
         self.assertEqual(filled.status_code, 200, filled.text)
-        self.assertIsNone(library.get_paper(outside.id))
+        return filled.json(), fetch
+
+    @staticmethod
+    def ref(name, arxiv=None, year=2020):
+        return {"paperId": name.replace(" ", ""), "title": name, "year": year, "citationCount": 5, "externalIds": {"ArXiv": arxiv} if arxiv else {}}
+
+    async def test_fill_citations_keeps_direction_and_does_not_import_or_call_model(self):
+        left, right = self.paper(1), self.paper(2)
+        result, fetch = await self.fill([left, right], [
+            {"citationCount": 7, "publicationDate": "2023-01-09", "references": [self.ref("Paper 2", right.id[6:]), self.ref("Outside work")]},
+            {"citationCount": 0, "references": []},
+        ])
+        self.assertEqual(fetch.await_count, 1, "one request must cover the whole workspace")
+        self.assertEqual([item["status"] for item in result["items"]], ["linked", "none_in_scope"])
         self.assertEqual(library.list_papers(1, 20)["total"], 2)
         graph = knowledge_graph.build(references=[left.id, right.id])
         cites = [edge for edge in graph["edges"] if edge["relation"] == "cites"]
         self.assertEqual([(edge["source"], edge["target"]) for edge in cites], [(f"paper:{left.local_id}", f"paper:{right.local_id}")])
-        left_node = next(node for node in graph["nodes"] if node.get("local_id") == left.local_id)
-        self.assertEqual(left_node["citation_status"], "partial")
-        self.assertIn("失败", left_node["citation_note"])
+        reason = graph["links"][0]["reasons"][0]
+        self.assertEqual((reason["type"], reason["source"], reason["target"]), ("cites", f"paper:{left.local_id}", f"paper:{right.local_id}"))
+        node = next(node for node in graph["nodes"] if node.get("local_id") == left.local_id)
+        self.assertEqual((node["citation_count"], node["published"]), (7, "2023-01"))
+
+    async def test_citation_direction_does_not_depend_on_import_order(self):
+        # The cited paper is imported first here and last above.
+        cited, citing = self.paper(1), self.paper(2)
+        await self.fill([citing, cited], [{"references": [self.ref("Paper 1", cited.id[6:])]}, {"references": []}])
+        cites = [edge for edge in knowledge_graph.build(references=[cited.id, citing.id])["edges"] if edge["relation"] == "cites"]
+        self.assertEqual([(edge["source"], edge["target"]) for edge in cites], [(f"paper:{citing.local_id}", f"paper:{cited.local_id}")])
+
+    async def test_shared_references_link_papers_and_surface_missing_groundwork(self):
+        kwargs = dict(abstract="", venue=None)
+        left, right = self.paper(1, authors=["Ann"], title="Alpha", **kwargs), self.paper(2, authors=["Ben"], title="Beta", **kwargs)
+        await self.fill([left, right], [
+            {"references": [self.ref("Shared base", "1706.03762", 2017), self.ref("LANGUAGE MODELS"), self.ref("Only left")]},
+            {"references": [self.ref("Shared base", "1706.03762", 2017), self.ref("LANGUAGE MODELS"), self.ref("Only right")]},
+        ])
+        graph = knowledge_graph.build(references=[left.id, right.id])
+        self.assertEqual(len(graph["links"]), 1)
+        reason = graph["links"][0]["reasons"][0]
+        self.assertEqual((reason["type"], reason["count"], reason["items"]), ("references", 1, [{"title": "Shared base", "year": 2017}]))
+        self.assertEqual([(item["title"], item["paper_id"], len(item["papers"])) for item in graph["works"]],
+                         [("Shared base", "arxiv:1706.03762", 2), ("Only left", "s2:Onlyleft", 1), ("Only right", "s2:Onlyright", 1)])
+
+    async def test_failed_lookup_keeps_earlier_references(self):
+        from app.services.retrieval import search
+
+        left, right = self.paper(1), self.paper(2)
+        await self.fill([left, right], [{"references": [self.ref("Paper 2", right.id[6:])]}, {"references": []}])
+        result, _ = await self.fill([left, right], search.SourceFailure("上游限流"))
+        self.assertEqual({item["status"] for item in result["items"]}, {"failed"})
+        graph = knowledge_graph.build(references=[left.id, right.id])
+        self.assertEqual(sum(edge["relation"] == "cites" for edge in graph["edges"]), 1)
+
+    def test_preprint_server_is_not_a_relation(self):
+        papers = [self.paper(i, venue="arXiv（预印本）", authors=[f"Person {i}"], title=f"Title {i}", abstract="") for i in (1, 2)]
+        graph = knowledge_graph.build(references=[p.id for p in papers])
+        self.assertFalse(any(node["kind"] == "venue" for node in graph["nodes"]))
+        self.assertEqual(graph["links"], [])
 
 
 if __name__ == "__main__":

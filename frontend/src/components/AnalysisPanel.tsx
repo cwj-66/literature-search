@@ -60,7 +60,7 @@ function toView(key: string, section: string, claim: AnalysisClaim, result: Anal
 export function EvidenceList({ view }: { view: EvidenceView }) {
   return <div className="evidence-list">
     {view.refs.map((ref, index) => <figure key={`${ref.paragraph_id}-${index}`} className="evidence-item">
-      <figcaption>{ref.paragraph?.section || "原文"} · 段落 {ref.paragraph_id}</figcaption>
+      <figcaption>{ref.paragraph?.section || "原文"}，段落 {ref.paragraph_id}</figcaption>
       <blockquote>{ref.quote}</blockquote>
       {ref.paragraph && ref.paragraph.text.trim() !== ref.quote.trim() ? <details><summary>查看所在段落</summary><p>{ref.paragraph.text}</p></details> : null}
     </figure>)}
@@ -129,7 +129,7 @@ function LegacyView({ result }: { result: AnalysisResult }) {
 }
 
 export function basisOf(result: AnalysisResult) {
-  if (result.analysis_basis === "full_text") return { tone: "success", label: result.truncated ? "全文分析 · 部分章节" : "全文分析" };
+  if (result.analysis_basis === "full_text") return { tone: "success", label: result.truncated ? "全文分析（部分章节）" : "全文分析" };
   return { tone: "warning", label: "摘要级分析" };
 }
 
@@ -220,7 +220,7 @@ export function AnalysisPanel({ paperId, onImported, mode, active, onEvidence, o
         {result.analysis_basis === "full_text"
           ? <>基于可获取的全文文本{result.truncated ? "的部分章节" : ""}；图表、公式和附录可能未完整解析。</>
           : <>仅基于摘要：{result.degradation_reason || "没有使用全文"}。结论覆盖面有限。</>}
-        <span className="muted"> {new Date(result.generated_at).toLocaleString("zh-CN")} · {result.model_name} · 提示词 {result.prompt_version}。AI 可能出错，重要结论请对照原文依据。</span>
+        <span className="muted"> {new Date(result.generated_at).toLocaleString("zh-CN")}，{result.model_name}，提示词 {result.prompt_version}。AI 可能出错，重要结论请对照原文依据。</span>
       </p>
       {result.analysis_warnings?.map(warning => <Alert key={warning} type="warning" showIcon message={warning} />)}
       {result.claims?.length ? <StructuredView result={result} mode={mode} active={active} onEvidence={onEvidence} /> : <LegacyView result={result} />}

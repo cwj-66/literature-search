@@ -172,7 +172,9 @@ def _restore(path: Path, snapshot: bytes | None) -> None:
     if snapshot is None:
         path.unlink(missing_ok=True)
         return
-    path.write_bytes(snapshot)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(snapshot)
+    os.replace(tmp, path)
 
 
 def _matrix(np, vectors: list[list[float]]):
@@ -275,10 +277,13 @@ def _persist(paper_id, workspace_id, title, basis, model, parts, vectors) -> str
             db.commit()
             return stamp
         except Exception:
-            with suppress(sqlite3.Error):
-                db.rollback()
-            if written:
-                _restore(path, snapshot)
+            # Keep the SQLite writer lock until the previous file is visible.
+            try:
+                if written:
+                    _restore(path, snapshot)
+            finally:
+                with suppress(sqlite3.Error):
+                    db.rollback()
             raise
 
 
@@ -341,3 +346,24 @@ async def index_paper(paper_id: str, text: str | None = None, title: str | None 
         log.exception("index_paper store failed")
         return _status(paper_id, workspace_id, resolved_title, basis, "failed", 0, model, dim, "向量库写入失败")
     return _status(paper_id, workspace_id, resolved_title, basis, "completed", len(parts), model, dim, "索引完成", stamp)
+
+
+def drop_vectors(paper_id: str) -> None:
+    """Remove one paper's rows and FAISS ids; used when deleting it from the library."""
+    with connection() as db, db:
+        _ensure(db)
+        rows = db.execute("SELECT faiss_id FROM vector_chunks WHERE paper_id = ?", (paper_id,)).fetchall()
+        ids = [int(row["faiss_id"]) for row in rows]
+        path = faiss_path()
+        if ids and path.exists():
+            try:
+                faiss, np = _libs()
+                raw = np.frombuffer(path.read_bytes(), dtype=np.uint8).copy()
+                index = faiss.deserialize_index(raw)
+                if index is not None:
+                    index.remove_ids(np.ascontiguousarray(ids, dtype=np.int64))
+                    _write_index(path, index)
+            except Exception:
+                log.exception("Failed to remove vectors for %s from FAISS", paper_id)
+        db.execute("DELETE FROM vector_chunks WHERE paper_id = ?", (paper_id,))
+        db.execute("DELETE FROM vector_papers WHERE paper_id = ?", (paper_id,))

@@ -3,8 +3,11 @@ import { Button } from "antd";
 import { CopyOutlined } from "@ant-design/icons";
 import { formatMessageTime } from "../presentation";
 
-function Spark({ thinking }: { thinking?: boolean }) {
-  return <span className={`assistant-spark${thinking ? " is-thinking" : ""}`} aria-hidden="true"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2.4c.5 3.6 1.8 5.2 5.6 5.8-3.8.6-5.1 2.2-5.6 5.8-.5-3.6-1.8-5.2-5.6-5.8 3.8-.6 5.1-2.2 5.6-5.8Z" /><path fill="currentColor" d="M17.4 13.2c.2 1.5.8 2.2 2.3 2.4-1.5.2-2.1.8-2.3 2.3-.2-1.5-.8-2.1-2.3-2.3 1.5-.2 2.1-.9 2.3-2.4Z" /></svg></span>;
+/** The assistant's mark: three linked papers, the same citation motif as the workspace brand. Nodes pulse in turn while it works. */
+export function AssistantMark({ thinking, large }: { thinking?: boolean; large?: boolean }) {
+  return <span className={`assistant-spark${thinking ? " is-thinking" : ""}${large ? " is-large" : ""}`} aria-hidden="true">
+    <svg viewBox="0 0 24 24"><path className="mark-link" d="M7.2 15.6 11 8.4M13 8.4l3.8 7.2M8.4 17.6h7.2" /><circle cx="12" cy="6.6" r="2.6" /><circle cx="6.2" cy="17.4" r="2.6" /><circle cx="17.8" cy="17.4" r="2.6" /></svg>
+  </span>;
 }
 
 function MessageMeta({ time, hideTime, onCopy, copyLabel, actions }: { time: number | string; hideTime?: boolean; onCopy?: () => void; copyLabel?: string; actions?: ReactNode }) {
@@ -18,7 +21,7 @@ export function AssistantBubble({ time, hideTime, thinking, children, onCopy, ac
   time: number | string; hideTime?: boolean; thinking?: boolean; children: ReactNode; onCopy?: () => void; actions?: ReactNode;
 }) {
   return <div className="assistant-msg is-assistant">
-    <Spark thinking={thinking} />
+    <AssistantMark thinking={thinking} />
     <div className="assistant-msg-body"><div className="assistant-bubble">{children}</div>
       <MessageMeta time={time} hideTime={hideTime} onCopy={onCopy} copyLabel="复制回答" actions={actions} />
     </div>

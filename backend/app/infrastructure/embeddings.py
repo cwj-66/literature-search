@@ -4,12 +4,13 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
-from app.infrastructure.config import value as provider_value
 from datetime import datetime, timezone
 
 import httpx
 
+from app.infrastructure.config import value as provider_value
 from app.infrastructure.db import connection
 
 log = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ def load_cached(model: str, texts: list[str]) -> dict[str, list[float]]:
                     vector = json.loads(row["vector"])
                 except json.JSONDecodeError:
                     continue
-                if isinstance(vector, list) and vector and all(isinstance(item, (int, float)) for item in vector):
+                if isinstance(vector, list) and vector and all(type(item) in (int, float) and math.isfinite(item) for item in vector):
                     found[text] = [float(item) for item in vector]
     return found
 
@@ -118,15 +119,16 @@ async def fetch_vectors(model: str, texts: list[str], key: str | None = None, ba
                     raise EmbeddingError("向量服务限流，请稍后重试")
                 raise EmbeddingError("语义向量请求失败")
             try:
-                rows = response.json().get("data")
+                payload = response.json()
+                rows = payload.get("data") if isinstance(payload, dict) else None
             except ValueError as exc:
                 raise EmbeddingError("语义向量服务返回了无法解析的内容") from exc
             if not isinstance(rows, list) or len(rows) != len(batch):
                 raise EmbeddingError("语义向量服务返回了无法解析的内容")
-            ordered = sorted((row for row in rows if isinstance(row, dict)), key=lambda row: row.get("index", 0))
-            if len(ordered) != len(batch):
+            indices = [row.get("index") for row in rows if isinstance(row, dict)]
+            if not all(type(i) is int for i in indices) or sorted(indices) != list(range(len(batch))):
                 raise EmbeddingError("语义向量服务返回了无法解析的内容")
-            for text, row in zip(batch, ordered):
+            for text, row in zip(batch, sorted(rows, key=lambda row: row["index"])):
                 found[text] = _vector(row)
     return found
 

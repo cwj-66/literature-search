@@ -1,27 +1,28 @@
 import { pageTitle } from "../../presentation";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Alert, Button, Checkbox } from "antd";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { compareLibrary } from "../../api";
 import { AnalysisBadge, compareBlockReason, useAnalysisStates } from "../../components/AnalysisBadge";
 import { CompareMatrix } from "../../components/CompareMatrix";
 import { CompareEmpty } from "../../components/EmptyState";
-import { formatAuthors } from "../../components/PaperRow";
+import { formatAuthors, placeLabel } from "../../components/PaperRow";
 import type { CompareTable } from "../../types";
 import { workspacePaperPath } from "../../workspace";
 import { MissingWorkspace, useWorkspaceProject } from "./shared";
 
 export default function ComparePage() {
   const { id, project } = useWorkspaceProject();
-  const [picked, setPicked] = useState<string[]>([]);
+  const location = useLocation();
+  const [params, setParams] = useSearchParams();
+  const picked = [...new Set(params.getAll("pick"))].filter(key => project && Object.hasOwn(project.papers, key)).slice(0, 5);
   const [table, setTable] = useState<CompareTable | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [params] = useSearchParams();
   const request = useRef(0);
   const seen = useRef<string | null>(null);
-  const here = `/w/${id}/compare/table`;
-  const signature = picked.join("|");
+  const here = location.pathname + location.search;
+  const signature = JSON.stringify(picked);
   useEffect(() => { document.title = pageTitle(project ? `${project.name} - 论文对比` : "工作区"); }, [project]);
   useEffect(() => {
     if (seen.current === null) { seen.current = signature; return; }
@@ -32,14 +33,6 @@ export default function ComparePage() {
     setError("");
     setBusy(false);
   }, [signature]);
-  useEffect(() => {
-    const initial = params.getAll("pick").filter(key => project?.papers[key]);
-    if (!initial.length) return;
-    setPicked(current => {
-      const next = [...new Set([...current, ...initial])].slice(0, 5);
-      return next.join("|") === current.join("|") ? current : next;
-    });
-  }, [params, project]);
   const entries = Object.entries(project?.papers ?? {});
   const states = useAnalysisStates(entries.map(([key]) => key));
   if (!project) return <MissingWorkspace />;
@@ -52,7 +45,12 @@ export default function ComparePage() {
   const ready = selected.length >= 2 && selected.length <= 5 && !pending && !blockers.length;
 
   function toggle(key: string) {
-    setPicked(current => current.includes(key) ? current.filter(item => item !== key) : current.length >= 5 ? current : [...current, key]);
+    const next = picked.includes(key) ? picked.filter(item => item !== key) : [...picked, key];
+    if (next.length > 5) return;
+    const query = new URLSearchParams(params);
+    query.delete("pick");
+    for (const item of next) query.append("pick", item);
+    setParams(query, { replace: true });
   }
   function run() {
     if (!ready || busy) return;
@@ -91,7 +89,7 @@ export default function ComparePage() {
             <tbody>
               <tr><th scope="row">年份</th>{selected.map(([key, item]) => <td key={key}>{item.paper.year ?? "未知"}</td>)}</tr>
               <tr><th scope="row">作者</th>{selected.map(([key, item]) => <td key={key}>{formatAuthors(item.paper.authors, 4)}</td>)}</tr>
-              <tr><th scope="row">期刊／会议</th>{selected.map(([key, item]) => <td key={key}>{item.paper.venue || "未知"}</td>)}</tr>
+              <tr><th scope="row">期刊／会议</th>{selected.map(([key, item]) => <td key={key}>{placeLabel(item.paper) || "未知"}</td>)}</tr>
               <tr><th scope="row">被引用次数</th>{selected.map(([key, item]) => <td key={key}>{item.paper.citation_count ?? "未知／暂不可用"}</td>)}</tr>
               <tr><th scope="row">摘要</th>{selected.map(([key, item]) => <td key={key} className="compare-abstract">{item.paper.abstract || "无摘要"}</td>)}</tr>
             </tbody>

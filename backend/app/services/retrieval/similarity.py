@@ -64,7 +64,7 @@ async def make_plan(seed, saved_terms):
                 "每个检索式2到5个词，每类最多2条。关键词必须逐字出现在材料中。"
                 "保留研究对象与约束；不生成论文、链接、引用或相似度分数。"
             )}, {"role": "user", "content": text[:6000]},
-        ]), timeout=18)
+        ]), timeout=12)
         parsed = json.loads(raw)
         for kind, field in (("semantic", "semantic_queries"), ("keyword", "keyword_queries")):
             values = parsed.get(field)
@@ -109,7 +109,7 @@ async def recall(seed, plan):
     async def call(kind, source, query, fetch):
         try:
             async with gate:
-                data = await asyncio.wait_for(fetch(), 30)
+                data = await asyncio.wait_for(fetch(), 20)
             rows = data[0] if isinstance(data, tuple) else data
             result["sources"].append({"category": kind, "source": source, "query": query,
                                       "status": "completed", "count": len(rows), "complete": False})
@@ -121,7 +121,7 @@ async def recall(seed, plan):
             result["warnings"].append(f"{LABELS[kind]} · {source} 暂不可用，本次候选可能不全")
             return []
 
-    async with httpx.AsyncClient(timeout=25, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
         async def queries(source):
             buckets = {"semantic": [], "keyword": []}
             jobs = [(kind, q) for kind in buckets for q in plan[kind]]

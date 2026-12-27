@@ -49,9 +49,9 @@ export function EvidenceExcerpt({ source, label, title, path }: { source: Citati
   return <section className="citation-excerpt" aria-label={label}>
     <div className="citation-excerpt-meta"><strong>{label}</strong><span>{kind}</span></div>
     <h3>{title || "论文标题未记录"}</h3>
-    {section || page ? <p className="citation-excerpt-location">{[section, page].filter(Boolean).join(" · ")}</p> : null}
+    {section || page ? <p className="citation-excerpt-location">{[section, page].filter(Boolean).join("，")}</p> : null}
     {source.quote?.trim() ? <blockquote>{source.quote}</blockquote> : <p className="citation-excerpt-missing">这条历史记录没有保存原文片段，可打开论文查看。</p>}
-    {path ? <Link to={path} className="citation-paper-link">查看完整论文 →</Link> : null}
+    {path ? <Link to={path} className="citation-paper-link">查看完整论文</Link> : null}
   </section>;
 }
 

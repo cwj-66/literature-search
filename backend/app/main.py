@@ -25,7 +25,7 @@ from app.schemas import (
 from app.services.analysis import analysis, analysis_store, attribution
 from app.services.knowledge_graph import knowledge_graph, themes, tools as knowledge_tools
 from app.services.papers import ccf, library, metadata, upload
-from app.services.retrieval import hybrid, recommend, relate, relation_precompute, tools as relation_tools
+from app.services.retrieval import hybrid, recommend, relate, relation_precompute, suggest, tools as relation_tools
 from app.services.retrieval.search import SourceFailure, fetch_paper, normalize_query, search_papers, search_papers_stream, semantic_enabled, semantic_has_key
 import app.tools.analyze_paper as analyze_tool
 import app.tools.index_paper as index_tool
@@ -296,7 +296,7 @@ async def import_paper(payload: ImportRequest, response: Response):
 
 
 @app.get("/api/papers", response_model=LibraryResponse)
-async def local_library(page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
+async def local_library(page: int = Query(1, ge=1, le=1000000), page_size: int = Query(20, ge=1, le=100)):
     try:
         return await asyncio.to_thread(library.list_papers, page, page_size)
     except (sqlite3.Error, OSError):
@@ -345,7 +345,7 @@ async def paper_recommendations(
     refresh: bool = Query(False),
 ):
     try:
-        return await recommend.recommendations(paper_id, limit, refresh)
+        return await recommend.recommendations_page(paper_id, limit, refresh)
     except analysis.ResolveError as exc:
         raise _analysis_error(exc) from None
     except (sqlite3.Error, OSError):
@@ -356,7 +356,7 @@ async def paper_recommendations(
 @app.get("/api/papers/{paper_id:path}/network", response_model=NetworkResponse)
 async def paper_network(paper_id: str, refresh: bool = Query(False)):
     try:
-        return await recommend.network(paper_id, refresh)
+        return await recommend.network_page(paper_id, refresh)
     except analysis.ResolveError as exc:
         raise _analysis_error(exc) from None
     except (sqlite3.Error, OSError):
@@ -377,6 +377,19 @@ async def papers_relate(payload: RelateRequest):
         return await relate.relate(payload.ids, payload.refresh)
     except (sqlite3.Error, OSError):
         logging.exception("relate lookup failed")
+        raise HTTPException(status_code=503, detail="本地分析库暂不可用，请稍后重试") from None
+
+
+class SuggestionRequest(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/papers/suggestions")
+async def paper_suggestions(payload: SuggestionRequest):
+    try:
+        return await asyncio.to_thread(suggest.suggest, payload.ids)
+    except (sqlite3.Error, OSError):
+        logging.exception("suggestion lookup failed")
         raise HTTPException(status_code=503, detail="本地分析库暂不可用，请稍后重试") from None
 
 
@@ -525,6 +538,17 @@ async def workspace_papers(workspace_id: str):
 @app.post("/api/workspaces/{workspace_id}/papers/remove")
 async def remove_workspace_papers(workspace_id: str, payload: workspaces.PaperReferences):
     return await _workspace_call(workspaces.remove, workspace_id, payload.paper_ids)
+
+
+@app.post("/api/papers/{paper_id:path}/delete")
+async def delete_library_paper(paper_id: str):
+    try:
+        return await asyncio.to_thread(library.delete_paper, paper_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except (sqlite3.Error, OSError):
+        logging.exception("paper delete failed")
+        raise HTTPException(status_code=503, detail="本地文献库暂不可用，请稍后重试") from None
 
 
 @app.post("/api/workspaces/{workspace_id}/delete")

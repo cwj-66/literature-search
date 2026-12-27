@@ -1,6 +1,7 @@
 """Durable, idempotent background PDF import queue shared across workspaces."""
 
 import asyncio
+import sqlite3
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -49,11 +50,12 @@ def ensure_queued(local_id, retry_failed=False):
     return current
 
 
-def _finish(local_id, state, message=None, source_url=None):
+def _finish(claim, state, message=None, source_url=None):
     with connection() as db, db:
         _ensure(db)
-        db.execute("UPDATE paper_processing SET status=?, message=?, source_url=?, updated_at=? WHERE local_id=?",
-                   (state, message, source_url, datetime.now(timezone.utc).isoformat(), local_id))
+        db.execute("""UPDATE paper_processing SET status=?, message=?, source_url=?, updated_at=?
+                      WHERE local_id=? AND status='running' AND updated_at=?""",
+                   (state, message, source_url, datetime.now(timezone.utc).isoformat(), *claim))
 
 
 def _claim():
@@ -64,9 +66,17 @@ def _claim():
         db.execute("UPDATE paper_processing SET status='pending' WHERE status='running' AND updated_at < ?", (expired,))
         row = db.execute("SELECT local_id FROM paper_processing WHERE status='pending' ORDER BY updated_at, local_id LIMIT 1").fetchone()
         if row:
-            db.execute("UPDATE paper_processing SET status='running', updated_at=? WHERE local_id=?",
-                       (datetime.now(timezone.utc).isoformat(), row[0]))
-            return row[0]
+            stamp = datetime.now(timezone.utc).isoformat()
+            db.execute("UPDATE paper_processing SET status='running', updated_at=? WHERE local_id=?", (stamp, row[0]))
+            return row[0], stamp
+
+
+def _renew(claim):
+    stamp = datetime.now(timezone.utc).isoformat()
+    with connection() as db, db:
+        changed = db.execute("""UPDATE paper_processing SET updated_at=?
+                                WHERE local_id=? AND status='running' AND updated_at=?""", (stamp, *claim))
+        return (claim[0], stamp) if changed.rowcount else None
 
 
 async def process(local_id):
@@ -95,6 +105,15 @@ async def process(local_id):
 
 
 async def worker():
+    while True:
+        try:
+            await _worker_loop()
+        except (sqlite3.Error, OSError):
+            logging.exception("Worker storage error; retrying")
+            await asyncio.sleep(1)
+
+
+async def _worker_loop():
     from app.services.retrieval import qa_index
     # Claims are transactional; expired leases recover after an abrupt process exit.
     while True:
@@ -104,15 +123,32 @@ async def worker():
             raise
         except Exception:
             logging.exception("QA index queue polling failed; paper processing continues")
-        local_id = await asyncio.to_thread(_claim)
-        if local_id is None:
+        if not await run_one():
             await asyncio.sleep(1)
-            continue
-        try:
-            result = await process(local_id)
-            await asyncio.to_thread(_finish, local_id, result["status"], result.get("message"), result.get("source_url"))
-        except asyncio.CancelledError:
-            await asyncio.to_thread(_finish, local_id, "pending", "等待服务恢复后继续")
-            raise
-        except Exception:
-            await asyncio.to_thread(_finish, local_id, "failed", "论文处理失败，请检查全文来源、MinerU 和向量服务配置")
+
+
+async def run_one():
+    claim = await asyncio.to_thread(_claim)
+    if not claim:
+        return False
+    task = asyncio.create_task(process(claim[0]))
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=300)
+            if not done:
+                renewed = await asyncio.to_thread(_renew, claim)
+                if not renewed:
+                    return True
+                claim = renewed
+        result = task.result()
+        await asyncio.to_thread(_finish, claim, result["status"], result.get("message"), result.get("source_url"))
+    except asyncio.CancelledError:
+        await asyncio.to_thread(_finish, claim, "pending", "等待服务恢复后继续")
+        raise
+    except Exception:
+        logging.exception("Paper processing failed for %s", claim[0])
+        await asyncio.to_thread(_finish, claim, "failed", "论文处理失败，请检查全文来源、MinerU 和向量服务配置")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    return True

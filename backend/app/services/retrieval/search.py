@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import re
@@ -45,6 +46,9 @@ S2_FIELDS = ",".join(
         "journal",
     ]
 )
+# Search is interactive: a slow provider must not be allowed to hold the answer for half a minute.
+SEARCH_TIMEOUT = httpx.Timeout(12.0, connect=5.0)
+SEARCH_STREAM_BUDGET = 15.0
 SOURCE_LABELS = {"arxiv": "arXiv", "semantic_scholar": "Semantic Scholar"}
 
 
@@ -384,9 +388,10 @@ def record_cache(response: httpx.Response, stale: bool = False, retry_after: int
     return response
 
 
-async def request(client: httpx.AsyncClient, url: str, params: dict, headers: dict | None, label: str, allow_not_found: bool = False, on_items=None, accept=None) -> httpx.Response:
-    cache_key = (url, tuple(sorted(params.items())))
-    disk_key = provider_cache.key(url, params)
+async def request(client: httpx.AsyncClient, url: str, params: dict, headers: dict | None, label: str, allow_not_found: bool = False, on_items=None, accept=None, json_body: dict | None = None) -> httpx.Response:
+    identity = params if json_body is None else {**params, "_body": json.dumps(json_body, sort_keys=True)}
+    cache_key = (url, tuple(sorted(identity.items())))
+    disk_key = provider_cache.key(url, identity)
     scope = quota_scope(label, headers)
     async with _GATES.setdefault(label, asyncio.Lock()):
         if label == "Semantic Scholar" and not semantic_enabled():
@@ -419,7 +424,9 @@ async def request(client: httpx.AsyncClient, url: str, params: dict, headers: di
         while True:
             attempt += 1
             try:
-                if on_items is None:
+                if json_body is not None:
+                    response = await client.post(url, params=params, headers=headers, json=json_body)
+                elif on_items is None:
                     response = await client.get(url, params=params, headers=headers)
                 else:
                     # Parse complete paper objects as bytes arrive, without waiting
@@ -672,7 +679,7 @@ async def search_s2_relevance(client, query: str, offset: int, limit: int, year_
             state["note"] = "相关性结果最多到第 1000 条，更靠后的页仍显示 arXiv"
             state["total_limited"] = True
             state["windowed"] = True
-        return [], 0
+        return [], S2_RELEVANCE_CAP
     limit = max(1, min(limit, 100, S2_RELEVANCE_CAP - offset))
     params = {"query": compile_query_dialect(query, "s2"), "offset": offset, "limit": limit, "fields": S2_FIELDS}
     year = s2_year(year_from, year_to)
@@ -755,6 +762,25 @@ async def fetch_s2_links(client: httpx.AsyncClient, paper_ref: str, kind: str) -
     except ValueError as exc:
         raise SourceFailure("Semantic Scholar 引用数据无法解析") from exc
     return papers_from_links(payload, nested)
+
+
+S2_REFERENCE_FIELDS = ("title,year,publicationDate,citationCount,references.paperId,references.title,"
+                       "references.year,references.externalIds,references.citationCount")
+
+
+async def fetch_s2_references(client: httpx.AsyncClient, paper_refs: list[str]) -> list[dict | None]:
+    """Reference lists for many papers in one call. A paper unknown upstream is None."""
+    response = await request(
+        client, f"{S2_API}/batch", {"fields": S2_REFERENCE_FIELDS}, s2_headers(), "Semantic Scholar",
+        accept=lambda reply: isinstance(reply.json(), list), json_body={"ids": paper_refs},
+    )
+    try:
+        rows = response.json()
+    except ValueError as exc:
+        raise SourceFailure("Semantic Scholar 引用数据无法解析") from exc
+    if not isinstance(rows, list) or len(rows) != len(paper_refs):
+        raise SourceFailure("Semantic Scholar 引用数据无法解析")
+    return [row if isinstance(row, dict) else None for row in rows]
 
 
 async def fetch_arxiv_paper(client: httpx.AsyncClient, arxiv_id: str) -> PaperOut | None:
@@ -940,13 +966,14 @@ async def search_openalex_arxiv(client, query, year_from, year_to, limit):
 def remember_arxiv_substitute(papers, via, failure):
     state = _CACHE_STATUS.get()
     if state is not None:
-        state["note"] = f"arXiv API 暂不可用，以下来自{via}；总数仅为本批匹配记录，相关性为本地排序"
+        state["note"] = f"arXiv API 暂不可用，以下来自 {via}；总数仅为本批匹配记录，相关性为本地排序"
         state["total_limited"] = True
         state["retry_after"] = getattr(failure, "retry_after", 0) or 0
         if isinstance(failure, SourceFailure):
             state["failure"] = failure.detail("arxiv")
         elif isinstance(failure, httpx.HTTPError):
-            state["failure"] = SourceFailure("arXiv 原接口请求失败", code="timeout" if isinstance(failure, httpx.TimeoutException) else "network").detail("arxiv")
+            message = "arXiv 原接口请求超时" if isinstance(failure, httpx.TimeoutException) else "arXiv 原接口网络请求失败"
+            state["failure"] = SourceFailure(message, code="timeout" if isinstance(failure, httpx.TimeoutException) else "network").detail("arxiv")
     return papers, len(papers)
 
 
@@ -1016,8 +1043,7 @@ async def search_papers_stream(query: str, page: int, page_size: int, sort: str,
     query = normalize_query(query)
     offset = (page - 1) * page_size
     target = offset + page_size
-    timeout = httpx.Timeout(25.0, connect=10.0)
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=SEARCH_TIMEOUT, follow_redirects=True) as client:
         jobs = []
         pending = []
         updates = asyncio.Queue(maxsize=8)
@@ -1034,16 +1060,48 @@ async def search_papers_stream(query: str, page: int, page_size: int, sort: str,
             jobs.append(asyncio.create_task(worker("arxiv", lambda: arxiv_with_index_fallback(client, query, target, sort, year_from, year_to))))
         if source == "semantic_scholar" or (source == "all" and semantic_enabled()):
             pending.append("semantic_scholar")
-            if sort in ("date", "date_asc"):
+            if source == "all" and sort == "relevance" and not parse_view_groups(query):
+                async def s2_call():
+                    # Rank both prefixes together before slicing a mixed-source page.
+                    rows, total = await unique_prefix(
+                        lambda start, size: search_semantic_scholar(client, query, start, size, year_from, year_to, sort),
+                        target, S2_RELEVANCE_CAP, year_from, year_to)
+                    _CACHE_STATUS.get()["windowed"] = False
+                    return rows, min(total, S2_RELEVANCE_CAP)
+            elif sort in ("date", "date_asc") or parse_view_groups(query):
                 s2_call = lambda: search_semantic_scholar(client, query, 0, target, year_from, year_to, sort)
             else:
                 s2_call = lambda: search_semantic_scholar(client, query, offset, page_size, year_from, year_to, "relevance")
             jobs.append(asyncio.create_task(worker("semantic_scholar", s2_call)))
         results = {}
+        deadline = time.monotonic() + SEARCH_STREAM_BUDGET
+        def timed_out():
+            # A provider that misses the interactive budget is reported as incomplete,
+            # but whatever it already streamed (and the other source) stays usable.
+            for name in list(pending):
+                label = SOURCE_LABELS[name]
+                message = f"{label} 未在 {SEARCH_STREAM_BUDGET:.0f} 秒内完成，已返回其他来源结果"
+                failure = SourceFailure(message, code="timeout").detail(name)
+                current = results.get(name)
+                result = SourceResult(name, list(current.papers) if current else [],
+                                      current.total if current else 0, message)
+                result.failure = failure
+                result.retry_after = 0
+                results[name] = result
+                pending.remove(name)
+            return search_snapshot(query, page, page_size, sort, year_from, year_to, list(results.values()), pending)
         try:
             yield search_snapshot(query, page, page_size, sort, year_from, year_to, list(results.values()), pending)
             while pending:
-                result, complete = await updates.get()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    yield timed_out()
+                    break
+                try:
+                    result, complete = await asyncio.wait_for(updates.get(), timeout=remaining)
+                except TimeoutError:
+                    yield timed_out()
+                    break
                 previous = results.get(result.name)
                 if result.error and previous:
                     result.papers = previous.papers
@@ -1068,7 +1126,8 @@ def search_snapshot(query, page, page_size, sort, year_from, year_to, results, p
 
     prefixes = [eligible(item.papers) for item in results if item.papers and not item.windowed]
     windows = [eligible(item.papers) for item in results if item.papers and item.windowed]
-    papers = merge_papers(prefixes, sort)[offset:offset + page_size] if prefixes else []
+    merged = merge_papers(prefixes, sort)
+    papers = merged[offset:offset + page_size]
     if windows:
         papers = merge_papers([papers, *windows], sort)[:page_size]
     papers = [ccf.annotate(paper) for paper in papers]
@@ -1078,12 +1137,15 @@ def search_snapshot(query, page, page_size, sort, year_from, year_to, results, p
         _PAPERS.move_to_end(paper.id)
     while len(_PAPERS) > 1000:
         _PAPERS.popitem(last=False)
-    totals = [item.total for item in results if not item.error or item.papers]
+    totals = [min(item.total, S2_RELEVANCE_CAP) if item.windowed else item.total
+              for item in results if not item.error or item.papers]
+    # Deduct cross-source duplicates already observed in the fetched prefixes.
+    total = max(len(merged), sum(totals) - sum(map(len, prefixes)) + len(merged))
     return {
         "query": query,
         "page": page,
         "page_size": page_size,
-        "total": max(totals) if totals else 0,
+        "total": total,
         "total_estimated": len(totals) > 1 or bool(year_from or year_to) or any(item.warning for item in results),
         "papers": papers,
         "source_counts": {item.name: item.total for item in results if item.papers or (not item.error and not item.warning)},

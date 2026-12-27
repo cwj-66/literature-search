@@ -51,7 +51,7 @@ export function ResearchSources({ selected, onChange, disabled, currentId }: {
       <div className="research-source-icon"><BookOutlined /></div>
       <div className="research-source-panel-title">
         <strong>本对话的研究资料</strong>
-        <span>{selected.length} 篇{count ? ` · 来自 ${count} 个工作区` : ""}</span>
+        <span>{selected.length} 篇{count ? `，来自 ${count} 个工作区` : ""}</span>
       </div>
       <span className="research-source-badge">{selected.length}</span>
     </div>
@@ -70,7 +70,7 @@ export function ResearchSources({ selected, onChange, disabled, currentId }: {
   return <>
     <aside className="research-source-panel" aria-label="本对话研究资料">{panel}</aside>
     <button type="button" className="research-source-fab" aria-label={`本对话的研究资料 ${selected.length} 篇`} onClick={() => setPanelOpen(true)}>
-      <BookOutlined /><span>研究资料 · {selected.length} 篇</span>
+      <BookOutlined /><span>研究资料，{selected.length} 篇</span>
     </button>
     <Drawer className="research-source-mobile-drawer" title="本对话的研究资料" open={panelOpen} onClose={() => setPanelOpen(false)} width="min(320px, 92vw)">{panel}</Drawer>
     <Drawer title="选择研究资料" open={open} onClose={() => setOpen(false)} width="min(720px, 100vw)">{content}</Drawer>

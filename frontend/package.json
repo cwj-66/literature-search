@@ -5,18 +5,18 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --pretty false && vite build",
-    "test:graph": "node --test tests/knowledgeGraph.test.mjs tests/knowledgeThemes.test.mjs tests/scholarGraphLayout.test.mjs",
+    "test:graph": "node --test tests/paperMap.test.mjs tests/knowledgeGraph.test.mjs tests/knowledgeThemes.test.mjs tests/scholarGraphLayout.test.mjs",
     "test:relations": "node --test tests/relationsLayout.test.mjs tests/relationGraph.test.mjs",
     "test:research": "node --test tests/researchPresentation.test.mjs"
   },
   "dependencies": {
-    "@antv/g6": "^5.1.1",
     "antd": "^5.24.6",
     "d3-force": "^3.0.0",
     "echarts": "^6.1.0",
     "katex": "^0.19.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-force-graph-2d": "^1.29.4",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^6.30.0",
     "rehype-katex": "^7.0.1",
@@ -24,7 +24,9 @@
     "remark-math": "^6.0.0",
     "unist-util-visit": "^5.1.0"
   },
-  "overrides": { "katex": "$katex" },
+  "overrides": {
+    "katex": "$katex"
+  },
   "devDependencies": {
     "@types/d3-force": "^3.0.10",
     "@types/react": "^18.3.18",

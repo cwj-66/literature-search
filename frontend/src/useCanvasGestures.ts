@@ -1,10 +1,11 @@
 import { useRef, type PointerEvent, type MouseEvent } from "react";
 import { transformGesture, type CanvasCamera, type CanvasPoint } from "./canvasGestures";
 
-export function useCanvasGestures(camera: CanvasCamera, setCamera: (camera: CanvasCamera) => void, options: {
+/** `camera` is asked at every move, because the canvas also moves it by itself. */
+export function useCanvasGestures(camera: () => CanvasCamera, setCamera: (camera: CanvasCamera) => void, options: {
   min: number; max: number; onInteract?: () => void; onDragging?: (dragging: boolean) => void; onBackgroundTap?: () => void;
 }) {
-  const current = useRef(camera); current.current = camera;
+
   const pointers = useRef(new Map<number, CanvasPoint>());
   const origin = useRef<CanvasPoint | null>(null);
   const moved = useRef(false);
@@ -37,8 +38,8 @@ export function useCanvasGestures(camera: CanvasCamera, setCamera: (camera: Canv
       if (!moved.current && pointers.current.size === 1 && origin.current && Math.hypot(after[0].x - origin.current.x, after[0].y - origin.current.y) < 5) return;
       moved.current = true; options.onInteract?.(); options.onDragging?.(true);
       event.currentTarget.setPointerCapture(event.pointerId);
-      const next = transformGesture(current.current, before, after, options.min, options.max);
-      current.current = next; setCamera(next);
+      const next = transformGesture(camera(), before, after, options.min, options.max);
+      setCamera(next);
     },
     onPointerUp: (event: PointerEvent<HTMLElement>) => finish(event),
     onPointerCancel: (event: PointerEvent<HTMLElement>) => finish(event, true),

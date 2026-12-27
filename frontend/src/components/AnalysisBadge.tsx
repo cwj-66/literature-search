@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { fetchAnalysis } from "../api";
 import type { AnalysisState } from "../types";
 
@@ -46,6 +46,29 @@ export function compareBlockReason(state: AnalysisState | "error" | undefined) {
 
 export function isAnalyzed(state: AnalysisState | "error" | undefined) {
   return Boolean(state && state !== "error" && state.result);
+}
+
+const stated = (text: string | null | undefined): text is string => Boolean(text && text !== "论文未明确说明");
+
+/** What the saved analysis says in a few lines; nothing when there is no analysis to report on. */
+export function AnalysisGlance({ state, empty = null }: { state: AnalysisState | "error" | undefined; /** Shown when there is nothing to report on; gets the reason of the last failure. */ empty?: ((failure: string) => ReactNode) | null }) {
+  if (!state) return null;
+  if (state === "error") return empty?.("分析状态读取失败") ?? null;
+  const { result, task } = state;
+  if (!result && empty) return <>{empty(task?.status === "failed" ? task.error || "原因未知" : "")}</>;
+  if (!result) return task?.status === "failed" ? <p className="glance-failed">上次分析失败：{task.error || "原因未知"}。打开论文可以重试。</p> : null;
+  const keywords = result.keywords.filter(stated).slice(0, 8);
+  const points = [["研究问题", result.research_problem], ["方法", result.technical_method], ["结果", result.experimental_results]].filter(([, text]) => stated(text));
+  return <>
+    {stated(result.summary) ? <section><h3>一句话摘要</h3><p>{result.summary}</p></section> : null}
+    {keywords.length ? <p className="glance-keywords">{keywords.map(word => <span key={word}>{word}</span>)}</p> : null}
+    {points.map(([label, text]) => <section key={label}><h3>{label}</h3><p className="glance-point">{text}</p></section>)}
+  </>;
+}
+
+export function LoadedGlance({ id, empty }: { id: string; empty?: (failure: string) => ReactNode }) {
+  const states = useAnalysisStates([id]);
+  return <AnalysisGlance state={states[id]} empty={empty} />;
 }
 
 export function AnalysisBadge({ state }: { state: AnalysisState | "error" | undefined }) {

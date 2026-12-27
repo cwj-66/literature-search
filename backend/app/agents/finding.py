@@ -48,15 +48,19 @@ def _event(state, step, reason, **extra):
 
 
 def _source_notes(state):
+    notices = list(dict.fromkeys(state.get("finding_notices") or []))
     notes = []
     for source, failure in (state.get("finding_source_failures") or {}).items():
+        if source == "arxiv" and any("arXiv API 暂不可用" in notice for notice in notices):
+            # The fallback notice already says what failed and where the results came from.
+            continue
         status = f" HTTP {failure['http_status']}" if failure.get("http_status") else ""
         retry = failure.get("retry_after_seconds") or 0
         message = f"{search.SOURCE_LABELS.get(source, source)}{status}：{failure.get('message') or failure['status']}"
         if retry:
             message += f"（该次调用提示约 {retry} 秒后可重试）"
         notes.append(message)
-    notes.extend(state.get("finding_notices") or [])
+    notes.extend(notices)
     return list(dict.fromkeys(notes))
 
 

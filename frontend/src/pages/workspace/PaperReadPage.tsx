@@ -1,30 +1,31 @@
 import { pageTitle } from "../../presentation";
-import { useEffect, useState } from "react";
-import { Alert, Button } from "antd";
-import type { ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Alert, Button, Select } from "antd";
 import {
-  ArrowLeftOutlined, BarChartOutlined, BulbOutlined, ClockCircleOutlined, ExportOutlined, FileTextOutlined,
-  ProfileOutlined, ReadOutlined, ReloadOutlined, SettingOutlined,
-  StarOutlined,
+  ArrowLeftOutlined, CheckCircleOutlined, ClockCircleOutlined, ExportOutlined, ReadOutlined,
+  ReloadOutlined, StarOutlined, UnorderedListOutlined,
 } from "@ant-design/icons";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { glassMenuProps } from "../../glass/Glass";
+import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { fetchPaper, startAnalysis } from "../../api";
 import { useAnalysisPolling } from "../../useAnalysisPolling";
-import { Abstract, formatAuthors } from "../../components/PaperRow";
+import { Abstract, ExternalLinks, formatAuthors, placeLabel } from "../../components/PaperRow";
 import { AnalysisProgress } from "../../components/AnalysisProgress";
 import { projects } from "../../projects";
 import type { AnalysisClaim, AnalysisResult, AnalysisState, ClaimKind, Paper } from "../../types";
-import { ccfLabel, SOURCE_LABEL } from "../../types";
+import { ccfLabel } from "../../types";
 import { safeReturn } from "../../workspace";
 import { MissingWorkspace, useWorkspaceProject } from "./shared";
 
 const ACTIVE = new Set(["pending", "preparing", "analyzing"]);
-const GROUPS: { no: string; title: string; hint: string; tone: string; icon: ReactNode; kinds: ClaimKind[] }[] = [
-  { no: "02", title: "研究内容", hint: "研究的背景、研究问题、研究目标以及主要研究内容。", tone: "violet", icon: <ProfileOutlined />, kinds: ["research_problem", "main_content"] },
-  { no: "03", title: "技术方案", hint: "论文提出的方法、模型结构、关键技术点和实现思路。", tone: "green", icon: <SettingOutlined />, kinds: ["technical_method", "method_step"] },
-  { no: "04", title: "创新点与主要贡献", hint: "相比现有工作的创新之处，以及理论或应用方面的主要贡献。", tone: "amber", icon: <BulbOutlined />, kinds: ["innovation"] },
-  { no: "05", title: "实验结果与局限性", hint: "实验设置、主要实验结果、消融分析，以及存在的局限和未来工作。", tone: "rose", icon: <BarChartOutlined />, kinds: ["evaluation", "limitation"] },
+const GROUPS: { no: string; title: string; kinds: ClaimKind[] }[] = [
+  { no: "02", title: "研究内容", kinds: ["research_problem", "main_content"] },
+  { no: "03", title: "技术方案", kinds: ["technical_method", "method_step"] },
+  { no: "04", title: "创新点与主要贡献", kinds: ["innovation"] },
+  { no: "05", title: "实验结果与局限性", kinds: ["evaluation", "limitation"] },
 ];
+const CHAPTERS = [{ no: "01", title: "一句话摘要" }, ...GROUPS];
+
 function claimsOf(result: AnalysisResult | null, kinds: ClaimKind[]) {
   return result?.claims?.filter(claim => kinds.includes(claim.kind) && claim.status === "supported" && claim.text && claim.text !== "论文未明确说明") ?? [];
 }
@@ -40,14 +41,103 @@ function sectionText(result: AnalysisResult | null, kinds: ClaimKind[], legacy: 
   return legacy.filter(item => item && item !== "论文未明确说明").join("\n");
 }
 
+type ReadingTab = "analysis" | "source";
+type Bookmark = { tab: ReadingTab; chapter: string; open: string; analysis: number; source: number; offset?: number };
+// A fresh visit starts at the beginning. Browser Back reuses the original history entry.
+const bookmarks = new Map<string, Bookmark>();
+
+function useReadingPosition(ready: boolean) {
+  const location = useLocation();
+  const entry = location.key + location.pathname;
+  const bookmark = useRef<Bookmark>(bookmarks.get(entry) ?? {
+    tab: "analysis", chapter: "01", open: "", analysis: 0, source: 0,
+  });
+  const [tab, setTab] = useState(bookmark.current.tab);
+  const [chapter, setChapter] = useState(bookmark.current.chapter);
+  const [open, setOpen] = useState(bookmark.current.open);
+  const reader = useRef<HTMLElement>(null);
+  const articles = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    bookmark.current.open = open;
+    bookmark.current.tab = tab;
+    bookmarks.delete(entry);
+    bookmarks.set(entry, bookmark.current);
+    if (bookmarks.size > 100) bookmarks.delete(bookmarks.keys().next().value!);
+  }, [entry, open, tab]);
+
+  // The desktop reader scrolls independently. Small screens use the document.
+  function viewport() {
+    const node = reader.current!;
+    const page = getComputedStyle(node).overflowY === "visible";
+    return {
+      view: page ? document.documentElement : node,
+      y: page ? 0 : node.getBoundingClientRect().top + node.clientTop,
+      toolbar: node.querySelector<HTMLElement>(".read-toolbar")?.offsetHeight ?? 0,
+    };
+  }
+
+  function remember(no?: string) {
+    const saved = bookmark.current;
+    const { view, y, toolbar } = viewport();
+    const top = view.scrollTop;
+    if (tab === "source") { saved.source = top; return; }
+    if (!articles.current || (!no && top === saved.analysis)) return;
+    const bottom = top + view.clientHeight >= view.scrollHeight - 1;
+    const line = y + toolbar + 24;
+    const cards = Array.from(articles.current.querySelectorAll("article"));
+    const active = cards.reverse().find(card => no ? card.dataset.chapter === no : bottom || card.getBoundingClientRect().top <= line);
+    saved.analysis = top;
+    saved.chapter = active?.dataset.chapter ?? "01";
+    saved.offset = active ? active.getBoundingClientRect().top - y : undefined;
+    setChapter(saved.chapter);
+  }
+
+  useLayoutEffect(() => {
+    const node = reader.current;
+    if (!node || !ready) return;
+    const saved = bookmark.current;
+    const { view, y } = viewport();
+    const card = articles.current?.querySelector<HTMLElement>(`#chapter-${saved.chapter}`);
+    let top = saved[tab];
+    if (card && top && saved.offset !== undefined) {
+      top = view.scrollTop + card.getBoundingClientRect().top - y - saved.offset;
+    }
+    view.scrollTo({ top, behavior: "instant" });
+    saved[tab] = view.scrollTop;
+    const follow = () => remember();
+    node.addEventListener("scroll", follow);
+    window.addEventListener("scroll", follow);
+    return () => {
+      node.removeEventListener("scroll", follow);
+      window.removeEventListener("scroll", follow);
+    };
+  }, [tab, ready]);
+
+  function jumpTo(no: string) {
+    const target = articles.current?.querySelector<HTMLElement>(`#chapter-${no}`);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    const { view, y, toolbar } = viewport();
+    view.scrollTo({ top: view.scrollTop + target.getBoundingClientRect().top - y - toolbar, behavior: "instant" });
+    remember(no);
+  }
+  return { reader, articles, tab, setTab, open, setOpen, chapter, jumpTo };
+}
+
 export default function PaperReadPage() {
   const { paperKey: key = "" } = useParams();
   const { id, project } = useWorkspaceProject();
   const [params] = useSearchParams();
-  const parent = `/w/${id}/library`;
+  const workspace = `/w/${id}`;
+  const parent = `${workspace}/library`;
   const requestedBack = safeReturn(params.get("from"), parent);
-  const backPath = requestedBack.split("?")[0];
-  const back = [`/w/${id}`, parent, `/w/${id}/fields`, `/w/${id}/compare`, `/w/${id}/studio`, `/w/${id}/graph`, "/graph"].includes(backPath) ? requestedBack : parent;
+  const backPath = requestedBack.split(/[?#]/, 1)[0];
+  const allowed = [workspace, parent, `${workspace}/home`, `${workspace}/fields`, `${workspace}/compare`,
+    `${workspace}/compare/table`, `${workspace}/studio`, `${workspace}/graph`, "/graph"];
+  const valid = allowed.includes(backPath);
+  const back = valid ? requestedBack : parent;
+  const backLabel = !valid || backPath === parent ? "返回文献库" : "返回上一级";
   const stored = project?.papers[key];
   const [paper, setPaper] = useState<Paper | null>(stored?.paper ?? null);
   const [state, setState] = useState<AnalysisState | null>(null);
@@ -55,8 +145,8 @@ export default function PaperReadPage() {
   const [actionError, setActionError] = useState("");
   const [repoll, setRepoll] = useState(false);
   const connectionError = useAnalysisPolling(key, repoll, setState);
-  const [tab, setTab] = useState<"analysis" | "source">("analysis");
-  const [open, setOpen] = useState("");
+  const { reader, articles, tab, setTab, open, setOpen, chapter, jumpTo } = useReadingPosition(state !== null || !!connectionError);
+
   useEffect(() => { document.title = pageTitle(paper ? `${paper.title} - 论文详情` : "论文详情"); }, [paper]);
   useEffect(() => { if (stored) { projects.select(id); projects.open(stored.paper); } }, [id, key]);
   useEffect(() => {
@@ -101,82 +191,97 @@ export default function PaperReadPage() {
       setStarting(false);
     }
   }
-  const sources = paper.sources.map(source => SOURCE_LABEL[source] ?? source);
   const keywords = claimsOf(result, ["keyword"]).map(claim => claim.text);
-  const tags = [...new Set([ccfLabel(paper), ...sources, ...(keywords.length ? keywords : result?.keywords ?? [])])]
+  const tags = [...new Set([ccfLabel(paper), ...(keywords.length ? keywords : result?.keywords ?? [])])]
     .filter((item): item is string => Boolean(item) && item !== "论文未明确说明").slice(0, 8);
-  const facts = [paper.year ? String(paper.year) : "年份未知", paper.venue, paper.doi ? `DOI ${paper.doi}` : null].filter(Boolean);
+  const facts = [paper.year ? String(paper.year) : "年份未知", placeLabel(paper), paper.citation_count != null ? `被引 ${paper.citation_count.toLocaleString("zh-CN")}` : null, paper.doi ? `DOI ${paper.doi}` : null].filter(Boolean);
   const pill = (text: string) => busy
     ? <span className="read-pill is-blue">分析中</span>
     : text ? <span className="read-pill is-green">已分析</span>
     : <span className="read-pill"><ClockCircleOutlined aria-hidden />{result ? "未说明" : "尚未分析"}</span>;
 
+  const status = state?.task?.status ?? (state ? result ? "success" : "idle" : "loading");
+  const complete = status === "success" && !starting;
+
   return <div className="read-page">
-    <main className="read-main">
+    <main className="read-main" ref={reader}>
       <div className="read-navigation">
-        <Link className="back-link" to={back}><ArrowLeftOutlined aria-hidden />{back === parent ? "返回文献库" : "返回上一级"}</Link>
-        <p className="read-crumb"><Link to={`/w/${id}`}>{project.name}</Link><span>/</span><Link to={parent}>文献库</Link><span>/</span>论文详情</p>
+        <Link className="back-link" to={back}><ArrowLeftOutlined aria-hidden />{backLabel}</Link>
+        <div className="read-actions">
+          {complete && <span className="read-complete" role="status"><CheckCircleOutlined aria-hidden />分析完成</span>}
+          <Button icon={<ExportOutlined />} disabled={!result} onClick={exportAnalysis}>导出分析</Button>
+          {result || state?.task?.status === "failed"
+            ? <Button icon={<ReloadOutlined />} disabled={running} loading={starting}
+                onClick={() => void runAnalysis(Boolean(result))}>{state?.task?.status === "failed" && !result ? "重试分析" : "重新分析"}</Button>
+            : <Button icon={<StarOutlined />} disabled={running} loading={starting} onClick={() => void runAnalysis(false)}>开始分析</Button>}
+        </div>
       </div>
       <header className="read-hero">
-        <div className="read-thumb" aria-hidden><i /><i /><i /><i /><i /><b>{sources[0] ?? "PDF"}</b></div>
-        <div className="read-hero-body">
-          <h1>{paper.title}</h1>
-          <p className="read-authors">{formatAuthors(paper.authors, 6)}</p>
-          <p className="read-meta">{facts.join(" · ")}</p>
-          <Abstract text={paper.abstract} lines={2} />
+        <h1>{paper.title}</h1>
+        <div className="read-byline">
+          <span>{formatAuthors(paper.authors, 6)}</span>
+          <span className="paper-facts">{facts.map(item => <span key={item}>{item}</span>)}</span>
+          <ExternalLinks paper={paper} />
+          <span className={`read-pill ${result?.analysis_basis === "full_text" ? "is-green" : "is-amber"}`}>{result?.analysis_basis === "full_text" ? "全文可用" : result ? "仅摘要" : "未分析"}</span>
+          {tags.map(item => <span key={item} className="read-tag">{item}</span>)}
         </div>
       </header>
-      <div className="read-flags">
-        <span className={`read-pill ${result?.analysis_basis === "full_text" ? "is-green" : "is-amber"}`}>{result?.analysis_basis === "full_text" ? "全文可用" : result ? "仅摘要" : "未分析"}</span>
-        {tags.length ? <i className="read-split" aria-hidden /> : null}
-        {tags.map(item => <span key={item} className="read-tag">{item}</span>)}
-      </div>
-      <AnalysisProgress status={state?.task?.status ?? (state ? result ? "success" : "idle" : "loading")} hasResult={Boolean(result)} starting={starting} />
-      <div className="read-actions">
-        <Button icon={<ExportOutlined />} disabled={!result} onClick={exportAnalysis}>导出分析</Button>
-        {result || state?.task?.status === "failed"
-          ? <Button icon={<ReloadOutlined />} disabled={running} loading={starting}
-              onClick={() => void runAnalysis(Boolean(result))}>{state?.task?.status === "failed" && !result ? "重试分析" : "重新分析"}</Button>
-          : <Button icon={<StarOutlined />} disabled={running} loading={starting} onClick={() => void runAnalysis(false)}>开始分析</Button>}
-      </div>
+      {!complete && status !== "failed" && status !== "idle" && <AnalysisProgress status={status} hasResult={Boolean(result)} starting={starting} />}
       {actionError ? <Alert type="error" showIcon message={actionError} /> : null}
       {connectionError ? <Alert type="warning" showIcon message={connectionError} /> : null}
-      {state?.task?.status === "failed" ? <Alert type="error" showIcon message={state.task.error || "分析失败，请重试"} /> : null}
-      <div className="read-tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={tab === "analysis"} onClick={() => setTab("analysis")}><StarOutlined aria-hidden />AI 分析</button>
-        <button type="button" role="tab" aria-selected={tab === "source"} onClick={() => setTab("source")}><ReadOutlined aria-hidden />原文阅读</button>
+      {state?.task?.status === "failed" ? <Alert type="error" showIcon message={`上次分析失败：${state.task.error || "原因未知"}${result ? "。之前保存的结果仍保留。" : "。可点右上角重试。"}`} /> : null}
+      <div className="read-toolbar">
+        <div className="read-tabs" role="tablist" aria-label="阅读视图">
+          <button type="button" role="tab" aria-selected={tab === "analysis"} onClick={() => setTab("analysis")}><StarOutlined aria-hidden />AI 分析</button>
+          <button type="button" role="tab" aria-selected={tab === "source"} onClick={() => setTab("source")}><ReadOutlined aria-hidden />原文阅读</button>
+        </div>
+        {tab === "analysis" && <Select<string> {...glassMenuProps} className="read-jump" aria-label="跳转章节"
+          value={null} placeholder="章节" popupMatchSelectWidth={220} placement="bottomRight"
+          options={CHAPTERS.map(({ no, title }) => ({ value: no, label: `${no}　${title}` }))}
+          // Move focus once the listbox has returned it to the trigger.
+          onChange={no => window.setTimeout(() => jumpTo(no), 0)} />}
       </div>
       {tab === "source" ? <section className="read-source">
         <p>{paper.abstract || "这篇论文没有可用摘要。"}</p>
         {paper.pdf_url ? <p><a href={paper.pdf_url} target="_blank" rel="noopener noreferrer">打开 PDF 原文</a></p> : <p className="muted">没有可打开的 PDF 链接。分析依据来自已获取的摘要或全文文本，不在这里嵌入原文页面。</p>}
-      </section> : <div className="read-cards">
-        <article className="read-card">
-          <header>
-            <span className="read-ico is-blue" aria-hidden><FileTextOutlined /></span>
-            <div><h2><span>01</span>一句话摘要</h2><p>基于论文内容生成的简明摘要，帮助你快速了解研究的核心内容、方法和结论。</p></div>
-            {pill(summary)}
-          </header>
-          {summary || busy ? <p className="read-card-text">{summary || "正在生成…"}</p> : null}
-        </article>
-        {GROUPS.map(group => {
-          const claims = claimsOf(result, group.kinds);
-          const text = sectionText(result, group.kinds, legacy[group.no]);
-          const shown = open === group.no;
-          return <article key={group.no} className="read-card">
+      </section> : <div className="read-analysis">
+        <aside className="read-side">
+        <nav className="read-outline" aria-label="分析目录">
+          <strong><UnorderedListOutlined aria-hidden />分析目录</strong>
+          {CHAPTERS.map(({ no, title }) => <button key={no} type="button" aria-current={chapter === no ? "location" : undefined}
+            aria-controls={`chapter-${no}`} onClick={() => jumpTo(no)}>
+            <span>{no}</span>{title}
+          </button>)}
+        </nav>
+        <section aria-label="论文摘要"><h2>摘要</h2><Abstract text={paper.abstract} lines={4} /></section>
+        </aside>
+        <div className="read-cards" ref={articles}>
+          <article id="chapter-01" data-chapter="01" data-current={chapter === "01" || undefined} tabIndex={-1} className="read-card">
             <header>
-              <span className={`read-ico is-${group.tone}`} aria-hidden>{group.icon}</span>
-              <div><h2><span>{group.no}</span>{group.title}</h2><p>{group.hint}</p></div>
-              {pill(text)}
+              <h2><span>01</span>一句话摘要</h2>
+              {pill(summary)}
             </header>
-            {text || busy || result ? <>
-              <p className="read-card-text">{text || (busy ? "正在生成…" : "材料中未明确说明")}</p>
-              {text ? <p className="read-source-line">来源：{claims.length ? sourceLabel(claims) : "尚无原文依据"}
-                {claims.some(claim => claim.evidence.length) ? <button type="button" onClick={() => setOpen(shown ? "" : group.no)}>{shown ? "收起原文" : "查看原文"}</button> : null}
-              </p> : null}
-            </> : null}
-            {shown ? <div className="read-quotes">{claims.flatMap(claim => claim.evidence).map((item, index) => <blockquote key={`${item.paragraph_id}-${index}`}>{item.quote}</blockquote>)}</div> : null}
-          </article>;
-        })}
+            {summary || busy ? <p className="read-card-text">{summary || "正在生成…"}</p> : null}
+          </article>
+          {GROUPS.map(group => {
+            const claims = claimsOf(result, group.kinds);
+            const text = sectionText(result, group.kinds, legacy[group.no]);
+            const shown = open === group.no;
+            return <article key={group.no} id={`chapter-${group.no}`} data-chapter={group.no} data-current={chapter === group.no || undefined} tabIndex={-1} className="read-card">
+              <header>
+                <h2><span>{group.no}</span>{group.title}</h2>
+                {pill(text)}
+              </header>
+              {text || busy || result ? <>
+                <p className="read-card-text">{text || (busy ? "正在生成…" : "材料中未明确说明")}</p>
+                {text ? <p className="read-source-line">来源：{claims.length ? sourceLabel(claims) : "尚无原文依据"}
+                  {claims.some(claim => claim.evidence.length) ? <button type="button" onClick={() => setOpen(shown ? "" : group.no)}>{shown ? "收起原文" : "查看原文"}</button> : null}
+                </p> : null}
+              </> : null}
+              {shown ? <div className="read-quotes">{claims.flatMap(claim => claim.evidence).map((item, index) => <blockquote key={`${item.paragraph_id}-${index}`}>{item.quote}</blockquote>)}</div> : null}
+            </article>;
+          })}
+        </div>
       </div>}
     </main>
   </div>;

@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -166,6 +167,29 @@ def write_cache(local_id: str, key: str, payload: dict) -> None:
             "INSERT INTO paper_relations (source_local_id, cache_key, payload, computed_at) VALUES (?, ?, ?, ?)",
             (local_id, key, json.dumps(payload, ensure_ascii=False), payload["recommendations"]["computed_at"]),
         )
+
+
+def read_any_cache(local_id: str, key: str) -> tuple[dict | None, bool]:
+    """Read a cached bundle even when it is stale, so the page can show something immediately."""
+    with connection() as db:
+        row = db.execute(
+            "SELECT payload, cache_key FROM paper_relations WHERE source_local_id = ? AND cache_key = ?",
+            (local_id, key),
+        ).fetchone()
+        if row is None:
+            row = db.execute(
+                "SELECT payload, cache_key FROM paper_relations WHERE source_local_id = ? ORDER BY computed_at DESC LIMIT 1",
+                (local_id,),
+            ).fetchone()
+    if not row:
+        return None, False
+    try:
+        data = json.loads(row["payload"])
+    except (json.JSONDecodeError, TypeError):
+        return None, False
+    if not isinstance(data, dict) or not isinstance(data.get("recommendations"), dict):
+        return None, False
+    return data, row["cache_key"] == key and cache_fresh(data)
 
 
 async def load_seed(raw: str):
@@ -365,6 +389,117 @@ async def bundle(raw: str, refresh: bool, seed=None) -> dict:
         payload = await compute(seed, weights)
         await asyncio.to_thread(write_cache, seed.local_id, key, payload)
         return payload
+
+
+async def cached_bundle(raw: str, refresh: bool):
+    """Return immediately: fresh cache, stale cache, or the background job's current state."""
+    seed = await load_seed(raw)
+    weights = relation_score.load_weights()
+    key = await asyncio.to_thread(cache_key, seed.local_id, weights, embeddings.siliconflow_model())
+    from app.services.retrieval import relation_precompute
+    await asyncio.to_thread(relation_precompute.ensure_job, seed.local_id, refresh)
+    snapshot = await asyncio.to_thread(relation_precompute.read, seed.local_id)
+    cached, fresh = await asyncio.to_thread(read_any_cache, seed.local_id, key)
+    # A queued retry waiting on its backoff is not actively updating anything for the page.
+    active = snapshot["status"] == "running" or (
+        snapshot["status"] == "queued" and float(snapshot.get("next_attempt") or 0) <= time.time() + 1
+    )
+    return seed, cached, fresh, snapshot["status"], active
+
+
+def _pending_base(seed, job_status: str | None) -> dict:
+    return {
+        "paper_id": canonical_id(seed),
+        "paper_title": seed.title,
+        "algorithm_version": ALGORITHM,
+        "weights": {"citation": 1 / 3, "semantic": 1 / 3, "keyword": 1 / 3},
+        "formula": "三类分别排序，综合顺序使用等权 RRF（k=60）；0–100为内部排序分，不是概率。",
+        "note": NOTE,
+        "warnings": [],
+        "computed_at": "",
+        "items": [],
+        "status": "pending",
+        "job_status": job_status,
+        "cached_at": None,
+    }
+
+
+def pending_recommendations(seed, job_status: str | None) -> dict:
+    data = _pending_base(seed, job_status)
+    data.update({
+        "groups": [
+            {"key": key, "label": label, "status": "pending", "recall_count": 0,
+             "matched_count": 0, "items": [], "notes": []}
+            for key, label in (("citation", "引用关联"), ("semantic", "主题相似"), ("keyword", "关键词关联"))
+        ],
+        "source_status": [],
+        "search_plan": {},
+        "vector_policy": "ephemeral",
+        "candidate_count": 0,
+    })
+    return data
+
+
+def pending_network(seed, job_status: str | None) -> dict:
+    data = _pending_base(seed, job_status)
+    data.update({
+        "nodes": [{"id": data["paper_id"], "title": seed.title, "year": seed.year, "center": True}],
+        "edges": [],
+    })
+    return data
+
+
+def failed_recommendations(seed, job_status: str | None) -> dict:
+    data = pending_recommendations(seed, job_status)
+    data["status"] = "failed"
+    data["warnings"] = ["推荐还没有生成成功，请点“重试”重新计算。"]
+    return data
+
+
+def failed_network(seed, job_status: str | None) -> dict:
+    data = pending_network(seed, job_status)
+    data["status"] = "failed"
+    data["warnings"] = ["关系网络还没有生成成功，请点“重试”重新计算。"]
+    return data
+
+
+def _update_note(data: dict, active: bool, fresh: bool) -> None:
+    data["status"] = "refreshing" if active else "ready"
+    data["cached_at"] = data.get("computed_at") or None
+    if fresh or active:
+        # The page shows its own updating bar while a job is active; only stale, idle data needs a note.
+        return
+    warnings = list(data.get("warnings", []))
+    note = "当前展示的是上一次的计算结果；可点“重新计算”更新"
+    if note not in warnings:
+        warnings.append(note)
+    data["warnings"] = warnings
+
+
+async def recommendations_page(raw: str, limit: int, refresh: bool) -> dict:
+    """Fast page endpoint. Slow provider work belongs to the durable relation worker."""
+    seed, cached, fresh, job_status, active = await cached_bundle(raw, refresh)
+    if cached is None:
+        if job_status in {"queued", "running"}:
+            return pending_recommendations(seed, job_status)
+        return failed_recommendations(seed, job_status)
+    data = limited_result(cached, limit)
+    data["job_status"] = job_status
+    _update_note(data, active and (refresh or not fresh), fresh)
+    return data
+
+
+async def network_page(raw: str, refresh: bool) -> dict:
+    seed, cached, fresh, job_status, active = await cached_bundle(raw, refresh)
+    network = cached.get("network") if cached else None
+    if not isinstance(network, dict):
+        if job_status in {"queued", "running"}:
+            return pending_network(seed, job_status)
+        return failed_network(seed, job_status)
+    data = dict(network)
+    data["job_status"] = job_status
+    _update_note(data, active and (refresh or not fresh), fresh)
+    return data
 
 
 def limited_result(payload: dict, limit: int) -> dict:

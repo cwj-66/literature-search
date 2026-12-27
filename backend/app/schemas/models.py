@@ -318,6 +318,10 @@ class RecommendationResponse(BaseModel):
     search_plan: dict = Field(default_factory=dict)
     vector_policy: str = "ephemeral"
     candidate_count: int = 0
+    # The page never waits on slow provider calls: it reports what the background job is doing.
+    status: str = "ready"
+    job_status: str | None = None
+    cached_at: str | None = None
 
 
 class NetworkNode(BaseModel):
@@ -345,3 +349,6 @@ class NetworkResponse(BaseModel):
     nodes: list[NetworkNode]
     edges: list[NetworkEdge]
     computed_at: str
+    status: str = "ready"
+    job_status: str | None = None
+    cached_at: str | None = None

@@ -289,6 +289,10 @@ export interface Recommendations {
   vector_policy?: string;
   search_plan?: { semantic: string[]; keyword: string[]; terms: string[]; planner: string };
   source_status?: { category: string; source: string; status: string; count: number; query?: string; message?: string }[];
+  /** Background computation state; the page keeps polling while pending/refreshing. */
+  status?: "ready" | "pending" | "refreshing" | "failed";
+  job_status?: string | null;
+  cached_at?: string | null;
 }
 
 export type ThemeQuadrant = "motor" | "basic" | "emerging" | "niche";
@@ -336,6 +340,9 @@ export interface PaperNetwork {
   computed_at: string;
   nodes: { id: string; title: string; year: number | null; center: boolean }[];
   edges: { source: string; target: string; type: string; label: string; directed: boolean; category?: string; strength?: number }[];
+  status?: "ready" | "pending" | "refreshing" | "failed";
+  job_status?: string | null;
+  cached_at?: string | null;
 }
 
 export interface RelateCenter {

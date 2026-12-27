@@ -1,7 +1,7 @@
 """Analysis tasks and successful results stored in the local SQLite library."""
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from app.infrastructure.db import connection
@@ -120,10 +120,16 @@ def get_task(task_id: str) -> dict | None:
         return dict(row) if row else None
 
 
+def _expired_before():
+    # Allow other workers to finish preparation and the 15-minute model call.
+    return (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+
+
 def recover() -> list[str]:
     with connection() as db, db:
         db.execute("""UPDATE analysis_tasks SET status = 'failed', error = ?, finished_at = ?
-            WHERE status IN ('preparing', 'analyzing')""", ("分析因服务重启中断，请重试", now()))
+            WHERE status IN ('preparing', 'analyzing') AND COALESCE(started_at, created_at) < ?""",
+            ("分析因服务重启中断，请重试", now(), _expired_before()))
         rows = db.execute("SELECT task_id FROM analysis_tasks WHERE status = 'pending' ORDER BY created_at, task_id").fetchall()
         return [row["task_id"] for row in rows]
 
@@ -183,5 +189,8 @@ def create_tool_task(paper_ref: str, local_id: str, model_name: str, prompt_vers
 
 def next_pending() -> str | None:
     with connection() as db:
+        if db.execute("""SELECT 1 FROM analysis_tasks WHERE status IN ('preparing','analyzing')
+                         AND COALESCE(started_at, created_at) < ? LIMIT 1""", (_expired_before(),)).fetchone():
+            recover()
         row = db.execute("SELECT task_id FROM analysis_tasks WHERE status='pending' ORDER BY created_at, task_id LIMIT 1").fetchone()
         return row[0] if row else None

@@ -42,7 +42,7 @@ export function WorkspaceEmpty({ workspaceId, title, description, art }: {
       <h2>{title}</h2>
       <p>{description}</p>
       <div className="empty-state-actions">
-        <Link className="empty-state-primary" to="/search">
+        <Link className="empty-state-primary" to={`/w/${workspaceId}/search`}>
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
           去论文搜索
         </Link>

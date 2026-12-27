@@ -1,14 +1,24 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { searchQuery } from "./searchView";
 
 const positions = new Map<string, { window: number; panel: number }>();
 
-// A graph/field selection changes the URL, but remains the same scrollable page.
+// Query parameters that only update controls on this screen must not restore
+// another scroll position. Separate searches and document routes stay independent.
 export function scrollPageKey(pathname: string, search: string) {
-  return pathname === "/graph" || /^\/w\/[^/]+\/(fields|graph)$/.test(pathname) ? pathname : pathname + search;
+  if (pathname === "/search" || /^\/w\/[^/]+\/search$/.test(pathname)) {
+    const query = searchQuery(new URLSearchParams(search).get("q"));
+    return pathname + "?" + new URLSearchParams({ q: query });
+  }
+  if (pathname === "/library") {
+    return pathname + "?page=" + (new URLSearchParams(search).get("page") || "1");
+  }
+  if (pathname === "/graph" || /^\/w\/[^/]+\/(fields|graph|compare(?:\/table)?|library|research|studio)$/.test(pathname)) return pathname;
+  return pathname + search;
 }
 
 export function useRouteScroll(pathname: string, search: string, hash: string, inside: boolean) {
-  const key = scrollPageKey(pathname, search);
+  const key = useMemo(() => scrollPageKey(pathname, search), [pathname, search]);
   const capture = useRef(() => {});
   useLayoutEffect(() => {
     const panel = inside ? document.querySelector<HTMLElement>(".ws-main") : null;

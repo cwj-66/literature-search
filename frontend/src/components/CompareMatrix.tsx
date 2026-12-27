@@ -28,7 +28,7 @@ export function CompareMatrix({ table, hrefFor }: { table: CompareTable; hrefFor
                 : <details className="compare-evidence">
                   <summary>原文依据 {evidence.length}</summary>
                   {evidence.map(item => <blockquote key={`${item.paragraph_id}-${item.quote.slice(0, 24)}`}>
-                    <span className="compare-loc">{item.section ? `${item.section} · ` : ""}段落 {item.paragraph_id}</span>
+                    <span className="compare-loc">{item.section ? `${item.section}，` : ""}段落 {item.paragraph_id}</span>
                     {item.quote}
                   </blockquote>)}
                   <Link className="compare-cell-link" to={href}>在论文分析页查看</Link>

@@ -130,6 +130,8 @@ class IngestTests(unittest.IsolatedAsyncioTestCase):
         chunks = index_tool.get_index_status(paper.local_id)
         self.assertEqual(chunks["status"], "completed")
         self.assertEqual(chunks["workspace_id"], "pdemo")
+        from app.services.papers import workspaces
+        self.assertEqual(len(workspaces.list_papers("pdemo")["papers"]), 1)
         again = await self._again(markdown)
         self.assertFalse(again["created"])
         self.assertEqual(again["paper"].local_id, paper.local_id)

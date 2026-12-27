@@ -44,12 +44,15 @@ def ensure_job(local_id: str, force: bool = False) -> None:
             # Repeated refresh while a job is running is coalesced into that same job.
             db.execute("""UPDATE relation_jobs SET status='queued', revision=revision+1, attempts=0,
                 next_attempt=0, requested_at=?, error=NULL WHERE local_id=? AND status NOT IN ('queued','running')""", (now(), local_id))
+            # A queued retry may be waiting on its backoff; an explicit refresh asks for it now.
+            db.execute("""UPDATE relation_jobs SET attempts=0, next_attempt=0, requested_at=?, error=NULL
+                WHERE local_id=? AND status='queued'""", (now(), local_id))
 
 
 def read(local_id: str) -> dict:
     with connection() as db:
         row = db.execute("SELECT payload, computed_at FROM relation_snapshots WHERE local_id=?", (local_id,)).fetchone()
-        job = db.execute("SELECT status, attempts FROM relation_jobs WHERE local_id=?", (local_id,)).fetchone()
+        job = db.execute("SELECT status, attempts, next_attempt FROM relation_jobs WHERE local_id=?", (local_id,)).fetchone()
     payload = None
     if row:
         try:
@@ -57,7 +60,8 @@ def read(local_id: str) -> dict:
         except (ValueError, TypeError):
             log.warning("Invalid persisted relation snapshot for %s", local_id)
     return {"payload": payload, "status": job["status"] if job else "queued",
-            "computed_at": row["computed_at"] if row else None}
+            "computed_at": row["computed_at"] if row else None,
+            "next_attempt": job["next_attempt"] if job else 0}
 
 
 def recover() -> None:
@@ -133,7 +137,7 @@ async def run_one() -> bool:
         seed = await asyncio.to_thread(library.get_paper, job["local_id"])
         if seed is None:
             return True
-        payload = await asyncio.wait_for(recommend.bundle(seed.local_id, True, seed=seed), timeout=240)
+        payload = await asyncio.wait_for(recommend.bundle(seed.local_id, True, seed=seed), timeout=180)
         await asyncio.to_thread(finish, job, payload)
     except asyncio.CancelledError:
         # recover() requeues this durable running record after a restart.

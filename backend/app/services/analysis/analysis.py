@@ -61,7 +61,7 @@ def get_queue() -> asyncio.Queue:
 async def enqueue(task_id: str) -> None:
     from app.infrastructure.user_scope import visitor
     if visitor.get():
-        return  # The session worker polls this user's durable queue.
+        return  # The demo worker polls this visitor's durable queue.
     await get_queue().put(task_id)
 
 
@@ -133,6 +133,15 @@ async def run_task(task_id: str) -> None:
 
 
 async def worker(queue: asyncio.Queue) -> None:
+    while True:
+        try:
+            await _worker_loop(queue)
+        except (sqlite3.Error, OSError):
+            log.exception("Worker storage error; retrying")
+            await asyncio.sleep(1)
+
+
+async def _worker_loop(queue: asyncio.Queue) -> None:
     while True:
         from_queue = True
         try:

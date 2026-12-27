@@ -94,6 +94,7 @@ export async function searchPapers(params: SearchParams, signal?: AbortSignal, o
 export async function fetchPaper(id: string, signal?: AbortSignal): Promise<Paper> {
   const local = await fetch(`/api/papers/${encodeURIComponent(id)}`, { signal });
   if (local.ok) return local.json();
+  if (local.status !== 404) throw new ApiError(await errorMessage(local), local.status);
   const query = new URLSearchParams({ id });
   const response = await fetch(`/api/papers/detail?${query}`, { signal });
   if (!response.ok) throw new Error(await errorMessage(response));
@@ -138,6 +139,14 @@ export async function importPaper(externalId: string, snapshot?: ImportSnapshot)
   return result;
 }
 
+export async function deletePaper(ref: string): Promise<{ paper_id: string; status: string }> {
+  const result = await postJson<{ paper_id: string; status: string }>(
+    `/api/papers/${encodeURIComponent(ref)}/delete`, {},
+  );
+  window.dispatchEvent(new Event("library-changed"));
+  return result;
+}
+
 export async function startAnalysis(id: string, reanalyze: boolean): Promise<AnalysisState> {
   const response = await fetch(`/api/papers/${encodeURIComponent(id)}/analyze`, {
     method: "POST",
@@ -166,6 +175,20 @@ export async function fetchNetwork(id: string, refresh: boolean, signal?: AbortS
   const response = await fetch(`/api/papers/${encodeURIComponent(id)}/network${query}`, { signal });
   if (!response.ok) throw new Error(await errorMessage(response));
   return response.json();
+}
+
+/** A paper worth reading next, with what ties it to the papers it was derived from. */
+export interface Suggestion {
+  id: string; aliases: string[]; title: string; authors: string[]; abstract: string | null; venue: string | null; url: string | null;
+  year: number | null; citation_count: number | null; sources: string[] | null;
+  kind: "shared" | "cited" | "citing" | "similar";
+  /** Local ids of the reader's papers that cite it, or that it cites. */
+  cited_by: string[]; cites: string[]; alike: { paper: string; terms: string[] }[];
+}
+export interface Suggestions { papers: { id: string; title: string }[]; items: Suggestion[]; pending_ids: string[] }
+
+export function fetchSuggestions(ids: string[], signal?: AbortSignal) {
+  return postJson<Suggestions>("/api/papers/suggestions", { ids }, signal);
 }
 
 export async function fetchRelate(ids: string[], refresh: boolean, signal?: AbortSignal): Promise<RelateResponse> {

@@ -58,3 +58,21 @@ class ProgressiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values[0]["pending_sources"], ["arxiv"])
         self.assertEqual(values[-1]["pending_sources"], [])
         self.assertEqual(values[-1]["query"], "deep learning")
+
+    async def test_interactive_budget_returns_partial_results_with_source_timeout(self):
+        fast = PaperOut(id="s2:test", title="fast", year=2021, sources=["semantic_scholar"])
+        async def slow(*_args):
+            await asyncio.Event().wait()
+        async def s2(*_args): return [fast], 1
+        with patch("app.services.retrieval.search.arxiv_with_index_fallback", slow), \
+             patch("app.services.retrieval.search.search_semantic_scholar", s2), \
+             patch("app.services.retrieval.search.semantic_enabled", return_value=True), \
+             patch.object(search, "SEARCH_STREAM_BUDGET", 0.1):
+            stream = search.search_papers_stream("test", 1, 10, "relevance", "all", None, None)
+            snapshots = [snapshot async for snapshot in stream]
+        final = snapshots[-1]
+        self.assertEqual(final["pending_sources"], [])
+        self.assertEqual([paper.id for paper in final["papers"]], [fast.id])
+        failed = {item["source"]: item for item in final["source_status"]}
+        self.assertEqual(failed["arxiv"]["status"], "timeout")
+        self.assertIn("arxiv", final["source_errors"])

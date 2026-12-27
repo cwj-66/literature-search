@@ -1,16 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { EntityGraph, EntityNode } from "./graphData";
 import { EMPTY_GRAPH } from "./knowledgeGraph";
 import type { Project } from "./projects";
 
-export function useKnowledgeGraph(references?: string[]) {
+export function useKnowledgeGraph(references?: string[], workspaceId?: string) {
   const key = references === undefined ? "local" : JSON.stringify([...new Set(references)].sort());
   const [data, setData] = useState<EntityGraph | null>(null);
   const [error, setError] = useState("");
   const [revision, setRevision] = useState(0);
+  const shown = useRef<string>();
   useEffect(() => {
     const abort = new AbortController();
-    setData(null); setError("");
+    // Adding a reference refreshes this workspace without unmounting the map and its sidebar.
+    if (shown.current !== workspaceId) setData(null);
+    shown.current = workspaceId;
+    setError("");
     const refs: string[] | undefined = key === "local" ? undefined : JSON.parse(key);
     if (refs && !refs.length) { setData(EMPTY_GRAPH); return () => abort.abort(); }
     fetch(refs ? "/api/knowledge-graph" : "/api/knowledge-graph?limit=2000", {
@@ -21,7 +25,7 @@ export function useKnowledgeGraph(references?: string[]) {
     }).then(result => { if (!abort.signal.aborted) setData(result); })
       .catch((err: Error) => { if (!abort.signal.aborted) setError(err.message); });
     return () => abort.abort();
-  }, [key, revision]);
+  }, [key, workspaceId, revision]);
   return { data, error, refresh: () => setRevision(r => r + 1) };
 }
 
@@ -37,7 +41,7 @@ export function withWorkspaceMetadata(raw: EntityGraph, project: Project): Entit
     const id = `workspace-paper:${key}`;
     nodes.push({ id, kind: "paper", label: paper.title, paper_id: paper.id, local_id: paper.local_id,
       authors: paper.authors, abstract: paper.abstract, year: paper.year, venue: paper.venue,
-      url: paper.url, sources: paper.sources, provenance: "workspace_metadata", analysis: null });
+      url: paper.url, sources: paper.sources, provenance: "workspace_metadata", analysis: null, published: paper.year ? String(paper.year) : null, citation_count: paper.citation_count, topics: [] });
     present.add(paper.id);
     for (const label of paper.authors) {
       if (!label.trim()) continue;
@@ -45,7 +49,7 @@ export function withWorkspaceMetadata(raw: EntityGraph, project: Project): Entit
       nodes.push({ id: target, kind: "author", label: label.trim(), provenance: "workspace_metadata" });
       edges.push({ source: id, target, relation: "authored_by", provenance: "workspace_metadata" });
     }
-    if (paper.venue?.trim()) {
+    if (paper.venue?.trim() && !/^\s*(arxiv|corr\b)/i.test(paper.venue)) {
       const identity = `venue:${normalize(paper.venue)}`;
       let target = entities.get(identity);
       if (!target) {

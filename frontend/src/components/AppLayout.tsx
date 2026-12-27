@@ -1,5 +1,7 @@
 import { useEffect, type ReactNode } from "react";
-import { AppstoreOutlined, BookOutlined, MenuFoldOutlined, MenuUnfoldOutlined, SearchOutlined, SettingOutlined } from "@ant-design/icons";
+import { message } from "antd";
+import { LiquidSelector } from "../glass/LiquidSelector";
+import { AppstoreOutlined, BookOutlined, MenuFoldOutlined, MenuUnfoldOutlined, ShareAltOutlined, SearchOutlined, SettingOutlined } from "@ant-design/icons";
 import { Link, useLocation } from "react-router-dom";
 import { projects, useProjects } from "../projects";
 import { sectionOf, workspaceContext } from "../workspace";
@@ -18,7 +20,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const active = sectionOf(location.pathname, new URLSearchParams(location.search));
   const ctx = workspaceContext(location.pathname, location.search);
-  const { projects: list } = useProjects();
+  const { projects: list, storageFailed } = useProjects();
+  const [notice, holder] = message.useMessage();
+  useEffect(() => {
+    if (storageFailed) notice.warning("浏览器无法保存工作区。请先备份笔记，刷新后可能丢失本次修改。", 8);
+  }, [storageFailed, notice]);
   const project = ctx ? list.find(item => item.id === ctx.id) : undefined;
   const projectId = project?.id;
   useEffect(() => {
@@ -40,6 +46,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
     const next = new URL(anchor.href, window.location.origin);
     if (next.origin === window.location.origin) captureScroll();
   }}>
+    {holder}
     <a href="#main" className="skip-link">跳到主要内容</a>
     {inside && project && ctx
       ? <div className="route-view is-shell" key={location.pathname}><WorkspaceFrame project={project} section={ctx.section}>{children}</WorkspaceFrame></div>
@@ -47,12 +54,11 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <aside className={`shell-side${shellCollapsed ? " is-collapsed" : ""}`}>
           <button type="button" className="side-collapse" aria-expanded={!shellCollapsed} aria-label={shellCollapsed ? "展开导航" : "收起导航"} title={shellCollapsed ? "展开导航" : "收起导航"} onClick={toggleShell}>{shellCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}</button>
           <Link to="/" className="shell-brand" aria-label="文献检索，返回工作区">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h10.2c.4 0 .8.2 1.1.5l2.2 2.2c.3.3.5.7.5 1.1V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V6A1.5 1.5 0 0 1 5 4.5Z" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="M8 4.5V8h8" fill="none" stroke="currentColor" strokeWidth="1.6" /></svg>
+            <span className="scholar-symbol"><ShareAltOutlined /></span>
             <span className="shell-label">文献检索</span>
           </Link>
-          <nav className="shell-nav" aria-label="主要导航">
-            {navigation.map(item => <Link key={item.key} to={item.href} title={item.label} aria-current={active === item.key ? "page" : undefined}>{item.icon}<span className="shell-label">{item.label}</span></Link>)}
-          </nav>
+          <LiquidSelector id="shell-nav" label="主要导航" className="shell-nav" variant="rail" axis="auto" value={active}
+            items={navigation.map(item => ({ key: item.key, href: item.href, title: item.label, icon: item.icon, label: <span className="shell-label">{item.label}</span> }))} />
         </aside>
         <div id="main" tabIndex={-1} className="app-main"><div className="route-view" key={location.pathname}>{children}</div></div>
       </>}

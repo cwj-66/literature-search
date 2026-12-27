@@ -30,7 +30,7 @@
 .field-members { display:flex; align-items:center; gap:7px; padding:13px 30px; border-top:1px solid #f0f4fa; border-bottom:1px solid #eef3fa; flex-wrap:wrap; }
 .field-members > span { display:flex; align-items:center; gap:5px; font-size:12px; color:#677282; margin-right:4px; }
 .field-members a { display:block; color:#5f6e85; background:#f7f9fd; border:1px solid #ecf1f9; padding:3px 8px; border-radius:5px; max-width:200px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
-.field-members a:hover { color:#2265f4; background:#f0f5ff; }
+.field-members a:hover { color:var(--accent); background:#f0f5ff; }
 .field-report { padding:19px 30px 26px; }
 .field-report-meta { display:flex; justify-content:space-between; gap:15px; font-size:12px; color:#67717f; margin-bottom:14px; }
 .field-report-meta > span:first-child { color:#3f7c6b; }

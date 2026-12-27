@@ -127,6 +127,7 @@ class ProviderResilienceTests(unittest.IsolatedAsyncioTestCase):
             result = await search.run_source("semantic_scholar", lambda: search.search_semantic_scholar(client, "deep learning", 1000, 10, None, None))
         self.assertEqual(result.papers, [])
         self.assertIn("1000", result.warning)
+        self.assertEqual(result.total, 1000)
 
     async def test_short_429_then_success_does_not_cool_down(self):
         calls = 0

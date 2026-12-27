@@ -1,11 +1,16 @@
 import { pageTitle } from "../../presentation";
 import { useEffect, useState } from "react";
-import { Alert, Button, Empty, Input, Popconfirm, Select, Upload } from "antd";
-import { ArrowRightOutlined, DeleteOutlined, SearchOutlined, UploadOutlined } from "@ant-design/icons";
-import { Link } from "react-router-dom";
+import { Alert, Button, Dropdown, Empty, Input, Modal, Select, Upload } from "antd";
+import { DeleteOutlined, EllipsisOutlined, PushpinOutlined, SearchOutlined, UploadOutlined } from "@ant-design/icons";
+import { Link, useSearchParams } from "react-router-dom";
 import { prepareWorkspace, removeWorkspacePapers, uploadPaper } from "../../api";
-import { PaperRow } from "../../components/PaperRow";
-import { STATUS_LABEL, projects } from "../../projects";
+import { glassMenuProps } from "../../glass/Glass";
+import { LiquidSelector } from "../../glass/LiquidSelector";
+import { LoadedGlance } from "../../components/AnalysisBadge";
+import { PaperBrowser } from "../../components/PaperBrowser";
+import { PaperNote } from "../../components/PaperNote";
+import { ReadMark, ReadTag } from "../../components/ReadTag";
+import { STATUS_LABEL, projects, type ReadStatus } from "../../projects";
 import { workspacePaperPath } from "../../workspace";
 import { MissingWorkspace, useWorkspaceProject } from "./shared";
 
@@ -17,16 +22,29 @@ const SORTS = [
   ["title", "标题"],
 ] as const;
 type SortKey = (typeof SORTS)[number][0];
+const STATUSES = Object.keys(STATUS_LABEL) as ReadStatus[];
+/** Up to this many papers there is room to show what each one is about. */
+const ROOMY = 9;
 
 export default function PapersPage() {
   const { id, project } = useWorkspaceProject();
-  const [filter, setFilter] = useState("");
-  const [sort, setSort] = useState<SortKey>("added_desc");
+  const [params, setParams] = useSearchParams();
+  const filter = params.get("q") ?? "";
+  const sort: SortKey = SORTS.find(([key]) => key === params.get("sort"))?.[0] ?? "added_desc";
+  const status = STATUSES.find(value => value === params.get("status")) ?? "all";
+  const update = (changes: Record<string, string>) => {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setParams(next, { replace: true });
+  };
   const [actionError, setActionError] = useState("");
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [uploadNote, setUploadNote] = useState("");
-  const here = `/w/${id}/library`;
+  const here = `/w/${id}/library${params.size ? `?${params}` : ""}`;
   async function onUpload(file: File) {
     if (uploading) return;
     setUploading(true); setUploadError(""); setUploadNote("");
@@ -46,6 +64,8 @@ export default function PapersPage() {
   if (!project) return <MissingWorkspace />;
   // 默认按加入时间排序；打开论文只影响阅读状态，不改变列表顺序。
   const entries = Object.entries(project.papers).sort((a, b) => {
+    // 置顶的始终在最前，后置顶的排在上面。
+    if (a[1].pinnedAt || b[1].pinnedAt) return (b[1].pinnedAt ?? "").localeCompare(a[1].pinnedAt ?? "");
     if (sort === "added_asc") return a[1].addedAt.localeCompare(b[1].addedAt);
     if (sort === "year_desc") return (b[1].paper.year ?? -1) - (a[1].paper.year ?? -1);
     if (sort === "year_asc") return (a[1].paper.year ?? 9999) - (b[1].paper.year ?? 9999);
@@ -53,26 +73,33 @@ export default function PapersPage() {
     return b[1].addedAt.localeCompare(a[1].addedAt);
   });
   const needle = filter.trim().toLocaleLowerCase();
-  const shown = entries.filter(([, item]) => !needle || [item.paper.title, ...item.paper.authors, item.paper.year, item.paper.venue].filter(Boolean).join(" ").toLocaleLowerCase().includes(needle));
-  return <main className="ws-page ws-library">
-    <header className="ws-page-head lib-head">
-      <div>
-        <h1>文献库</h1>
-        <p>点击论文可查看 AI 分析。</p>
-      </div>
-      {entries.length ? <Link className="lib-search-link" to="/search">去搜索论文<ArrowRightOutlined aria-hidden /></Link> : null}
-    </header>
-    {entries.length ? <section className="lib-toolbar">
-      <div className="ws-tools">
-        <Input allowClear prefix={<SearchOutlined aria-hidden />} value={filter} onChange={event => setFilter(event.target.value)} aria-label="筛选工作区论文" placeholder="筛选标题、作者或年份" />
-        <Select aria-label="排序方式" value={sort} onChange={value => setSort(value as SortKey)}
+  const count = (value: ReadStatus) => entries.filter(([, item]) => item.status === value).length;
+  const shown = entries.filter(([, item]) => status === "all" || item.status === status).filter(([, item]) => !needle || [item.paper.title, ...item.paper.authors, item.paper.year, item.paper.venue].filter(Boolean).join(" ").toLocaleLowerCase().includes(needle));
+  const pinnedAny = shown.some(([, item]) => item.pinnedAt);
+  const act = (change: () => void) => { projects.select(id); change(); };
+  async function removePaper(key: string) {
+    try {
+      await prepareWorkspace(id, project!.name, Object.keys(project!.papers));
+      await removeWorkspacePapers(id, [key]);
+      projects.select(id);
+      projects.removePaper(key);
+    } catch (err) { setActionError(err instanceof Error ? err.message : "移出论文失败"); }
+  }
+  return <main className="desk">
+    <header className="desk-bar">
+      <h1>文献库</h1>
+      {entries.length ? <LiquidSelector id="library-status" label="阅读状态" size="sm" value={status} onChange={value => update({ status: value === "all" ? "" : value })}
+        items={[{ key: "all", label: `全部 ${entries.length}` }, ...STATUSES.map(value => ({ key: value, label: <span className="read-filter"><ReadMark status={value} />{STATUS_LABEL[value]} {count(value)}</span> }))]} /> : null}
+      {needle ? <span className="desk-count" role="status">匹配 {shown.length} 篇</span> : null}
+      {entries.length ? <section className="desk-tools" aria-label="筛选和上传论文">
+        <Input allowClear prefix={<SearchOutlined aria-hidden />} value={filter} onChange={event => update({ q: event.target.value })} aria-label="筛选工作区论文" placeholder="筛选标题、作者或年份" />
+        <Select {...glassMenuProps} popupMatchSelectWidth={208} aria-label="排序方式" value={sort} onChange={value => update({ sort: value === "added_desc" ? "" : value })}
           options={SORTS.map(([value, label]) => ({ value, label }))} />
-        <span className="small-print">{needle ? `匹配 ${shown.length} / ${entries.length} 篇` : `共 ${entries.length} 篇`}</span>
         <Upload className="ws-upload" accept=".pdf,application/pdf" maxCount={1} showUploadList={false} beforeUpload={file => { void onUpload(file); return false; }}>
           <Button type="primary" icon={<UploadOutlined />} loading={uploading}>{uploading ? "正在解析" : "上传论文"}</Button>
         </Upload>
-      </div>
-    </section> : null}
+      </section> : null}
+    </header>
     {uploadError ? <Alert type="error" showIcon message={uploadError} /> : null}
     {uploadNote ? <Alert type="success" showIcon message={uploadNote} /> : null}
     {!entries.length ? <section className="lib-empty">
@@ -91,7 +118,7 @@ export default function PapersPage() {
       <h2>还没有论文</h2>
       <p>把论文加入当前工作区后，你可以进行精读、问答、比较和自动分析。</p>
       <div className="lib-actions">
-        <Link className="lib-btn lib-btn-primary" to="/search"><SearchOutlined aria-hidden />搜索并添加论文</Link>
+        <Link className="lib-btn lib-btn-primary" to={`/w/${id}/search`}><SearchOutlined aria-hidden />搜索并添加论文</Link>
         <Upload accept=".pdf,application/pdf" maxCount={1} showUploadList={false} beforeUpload={file => { void onUpload(file); return false; }}>
           <button type="button" className="lib-btn" disabled={uploading}><UploadOutlined aria-hidden />{uploading ? "正在解析" : "上传 PDF"}</button>
         </Upload>
@@ -103,14 +130,32 @@ export default function PapersPage() {
       </div>
     </section> : <>
       {actionError ? <Alert type="error" showIcon message={actionError} /> : null}
-      {!shown.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的论文"><Button onClick={() => setFilter("")}>清除筛选</Button></Empty> : <div className="paper-list">
-        {shown.map(([key, item]) => <PaperRow key={key} paper={item.paper} from={here} href={workspacePaperPath(id, key, here)} onOpen={() => { projects.select(id); projects.open(item.paper); }} side={<>
-          <span className={`status status-${item.status === "read" ? "success" : item.status === "reading" ? "accent" : "neutral"}`}>{STATUS_LABEL[item.status]}</span>
-          <Popconfirm title="从当前工作区移出这篇论文？" description="文献库中的记录和分析会保留。" okText="移出" cancelText="取消" onConfirm={async () => { try { await prepareWorkspace(id, project.name, Object.keys(project.papers)); await removeWorkspacePapers(id, [key]); projects.select(id); projects.removePaper(key); } catch (err) { setActionError(err instanceof Error ? err.message : "移出论文失败"); } }}>
-            <Button size="small" type="text" icon={<DeleteOutlined />} aria-label={`移出：${item.paper.title}`}>移出</Button>
-          </Popconfirm>
-        </>} />)}
-      </div>}
+      <PaperBrowser label="工作区论文" reading="analysis" excerpt={entries.length <= ROOMY}
+        entries={shown.map(([key, item]) => ({ key, item, paper: item.paper, href: workspacePaperPath(id, key, here), section: pinnedAny ? item.pinnedAt ? "置顶" : "其他论文" : undefined, onOpen: () => { projects.select(id); projects.open(item.paper); } }))}
+        empty={<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的论文"><Button onClick={() => update({ q: "", status: "" })}>清除筛选</Button></Empty>}
+        status={{ label: "状态", cell: ({ item }) => <ReadTag status={item.status} /> }}
+        quick={({ key, item }) => <Dropdown trigger={["click"]} placement="bottomRight" menu={{
+          items: [
+            ...STATUSES.filter(value => value !== item.status).map(value => ({
+              key: value, label: <span className="paper-menu-status"><ReadMark status={value} />标为{STATUS_LABEL[value]}</span>,
+              onClick: () => act(() => projects.setStatus(key, value)),
+            })),
+            { key: "pin", icon: <PushpinOutlined />, label: item.pinnedAt ? "取消置顶" : "置顶", onClick: () => act(() => projects.togglePin(key)) },
+            { type: "divider" },
+            { key: "remove", danger: true, icon: <DeleteOutlined />, label: "移出工作区", onClick: () => {
+              Modal.confirm({
+                title: "从当前工作区移出这篇论文？", content: "文献库中的记录和分析会保留。",
+                okText: "移出", cancelText: "取消", okButtonProps: { danger: true }, onOk: () => removePaper(key),
+              });
+            } },
+          ],
+        }}>
+          <Button type="text" className="paper-menu" icon={<EllipsisOutlined />} aria-label={`更多操作：${item.paper.title}`} />
+        </Dropdown>}
+        tabs={({ key, item, href }) => [
+          { key: "analysis", label: "分析", content: <LoadedGlance id={key} empty={failure => <div className="pd-empty"><p>{failure ? `上次分析没有完成：${failure}` : "这篇论文还没有分析。"}</p><Link to={`${href}#analysis`}>{failure ? "打开论文重新分析" : "打开论文开始分析"}</Link></div>} /> },
+          { key: "note", label: item.note.trim() ? <>笔记<i aria-label="已有内容" /></> : "笔记", content: <PaperNote key={key} value={item.note} onSave={value => act(() => projects.setNote(key, value))} /> },
+        ]} />
     </>}
   </main>;
 }

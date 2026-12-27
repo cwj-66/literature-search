@@ -1,6 +1,6 @@
-import { initializeSession } from "./session";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { initializeSession } from "./session";
 import { cssVars } from "./theme";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import "./styles/tokens.css";
@@ -8,6 +8,14 @@ import "./styles/base.css";
 import "./styles/pages.css";
 import "./styles/scholar-workspace.css";
 import "./styles/readability.css";
+import "./styles/glass.css";
+import "./styles/atelier.css";
+import "./styles/liquid-selector.css";
+import "./styles/folio.css";
+import "./styles/editorial.css";
+import "./styles/catalogue.css";
+import "./styles/knowledge-map.css";
+import "./styles/desk.css";
 
 for (const [name, value] of Object.entries(cssVars)) document.documentElement.style.setProperty(name, value);
 

@@ -1,4 +1,4 @@
-import type { RecommendationItem, RelateSatelliteGroup } from "./types";
+import type { PaperNetwork, RecommendationItem, RelateSatelliteGroup } from "./types";
 
 export function toggleSelection(selected: string[], key: string): string[] {
   if (selected.includes(key)) return selected.filter((item) => item !== key);
@@ -104,4 +104,13 @@ export function assignSections(groups: RelateSatelliteGroup[]): RelationSection[
     }
     return { key, status: group?.status ?? "completed", matchedCount: group?.matched_count ?? 0, items, hidden };
   });
+}
+
+// A score never establishes direction. Only explicit, directed citation records get arrows.
+export function networkRelation(edge: PaperNetwork["edges"][number]) {
+  if (edge.type === "similar" || edge.category === "semantic") return "similar";
+  if (edge.type === "keyword" || edge.category === "keyword") return "keyword";
+  if (edge.type === "cites" && edge.directed) return "cites";
+  if (edge.category === "citation" || ["co_citation", "bibliographic_coupling"].includes(edge.type)) return "indirect";
+  return "other";
 }

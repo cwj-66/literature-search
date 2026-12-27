@@ -11,9 +11,25 @@ export interface EntityNode {
   provenance?: string; analysis?: GraphAnalysis | null;
   citation_status?: "not_queried" | "failed" | "none_in_scope" | "linked" | "partial" | "missing_id" | string;
   citation_note?: string;
+  /** YYYY-MM when the month is known, otherwise the year. */
+  published?: string | null; citation_count?: number | null;
+  topics?: string[]; group?: string | null; reference_count?: number; references_ready?: boolean;
 }
+export type ReasonType = "cites" | "references" | "topics" | "authors" | "similar";
+export type LinkReason =
+  | { type: "cites"; source: string; target: string }
+  | { type: "references"; count: number; items: { title: string; year?: number | null }[] }
+  | { type: "topics"; count: number; items: string[] }
+  | { type: "authors"; count: number; items: string[] }
+  | { type: "similar" };
+/** Two papers and every piece of evidence that relates them. */
+export interface PaperLink { id: string; source: string; target: string; strength: number; reasons: LinkReason[] }
+export interface PaperGroup { id: string; label: string; topics: string[]; papers: string[] }
+/** Cited by papers in scope, but not part of the collection. */
+export interface CitedWork { id: string; title: string; year?: number | null; citation_count?: number | null; paper_id?: string | null; papers: string[]; topics?: string[] }
 export interface EntityEdge { source: string; target: string; relation: string; provenance?: string; generated_at?: string; result_id?: string; analysis_basis?: string; source_url?: string | null }
-export interface EntityGraph { nodes: EntityNode[]; edges: EntityEdge[]; total_papers: number; scope: string; missing_references?: string[] }
+export interface EntityGraph { nodes: EntityNode[]; edges: EntityEdge[]; total_papers: number; scope: string; missing_references?: string[];
+  links?: PaperLink[]; groups?: PaperGroup[]; works?: CitedWork[]; broad_topics?: string[] }
 export const RELATIONS: Record<string, { label: string; color: string; dash?: number[] }> = {
   authored_by: { label: "作者署名", color: "#a48de8" },
   has_keyword: { label: "关键词关联", color: "#81c9af", dash: [4, 4] },

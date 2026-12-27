@@ -303,6 +303,10 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.get_task(pending.task_row["task_id"])["status"], "pending")
         store.transition(pending.task_row["task_id"], "pending", "preparing")
         self.assertNotIn(pending.task_row["task_id"], store.recover())
+        self.assertEqual(store.get_task(pending.task_row["task_id"])["status"], "preparing")
+        with library.connection() as db, db:
+            db.execute("UPDATE analysis_tasks SET started_at='2000' WHERE task_id=?", (pending.task_row["task_id"],))
+        store.recover()
         interrupted = store.get_task(pending.task_row["task_id"])
         self.assertEqual(interrupted["status"], "failed")
         self.assertIn("服务重启", interrupted["error"])

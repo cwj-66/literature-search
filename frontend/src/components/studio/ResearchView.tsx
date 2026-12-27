@@ -11,8 +11,8 @@ const STEP: Record<string, string> = { route: "理解目标", plan: "研究计�
 
 function eventText(event: ResearchEvent) {
   if (event.step === "plan") return (event.queries || []).join("；");
-  if (event.step === "search") return `${event.query ?? ""} · ${event.count ?? 0} 篇候选${event.errors && Object.keys(event.errors).length ? " · 部分来源失败" : ""}`;
-  return [event.query, event.reason].filter(Boolean).join(" · ");
+  if (event.step === "search") return `${event.query ?? ""}，${event.count ?? 0} 篇候选${event.errors && Object.keys(event.errors).length ? "，部分来源失败" : ""}`;
+  return [event.query, event.reason].filter(Boolean).join("，");
 }
 
 export function ResearchView({ from }: { from: string }) {
@@ -98,7 +98,7 @@ export function ResearchView({ from }: { from: string }) {
       {task.stop_reason ? <p className="muted">结束原因：{task.stop_reason}</p> : null}
       {task.answer ? <p className="answer-text">{task.answer.replace(/\[(E\d+)\]/g, "［$1］")}</p> : <Alert type="info" showIcon message="没有生成综合回答。" />}
       {task.gaps?.length ? <Alert type="warning" showIcon message="覆盖缺口" description={<ul>{task.gaps.map(gap => <li key={gap}>{gap}</li>)}</ul>} /> : null}
-      {reads.length ? <><h3>补读的论文</h3><ul className="link-list">{reads.map(event => <li key={event.paper_id}><Link to={paperLocation(event.paper_id!, from)}>{event.paper_id}</Link><span className="muted"> · {event.reason}</span></li>)}</ul></> : null}
+      {reads.length ? <><h3>补读的论文</h3><ul className="link-list">{reads.map(event => <li key={event.paper_id}><Link to={paperLocation(event.paper_id!, from)}>{event.paper_id}</Link><span className="muted">，{event.reason}</span></li>)}</ul></> : null}
       {task.events?.length ? <details className="explain">
         <summary>执行记录（{task.events.length} 步，任务结束后返回）</summary>
         <ol className="event-list">{task.events.map((event, index) => <li key={index}><strong>{STEP[event.step] ?? event.step}</strong><span>{eventText(event)}</span></li>)}</ol>

@@ -3,7 +3,9 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "r
 import { Dropdown, Input, Modal, Select } from "antd";
 import { ClockCircleOutlined, EllipsisOutlined, FileTextOutlined, SearchOutlined } from "@ant-design/icons";
 import { Link, useNavigate } from "react-router-dom";
+import { glassMenuProps } from "../glass/Glass";
 import { deleteWorkspace } from "../api";
+import { PaperLines } from "../components/PaperLines";
 import { WorkspaceRenameDialog } from "../components/WorkspaceRenameDialog";
 import { COVERS, CoverArt, WorkspaceCover, readCoverFile } from "../covers";
 import { DEFAULT_COVER, projectOpened, projectUpdated, projects, useProjects, type CoverId, type Project } from "../projects";
@@ -154,6 +156,9 @@ export default function HomePage() {
     if (filter === "empty") return count === 0;
     return true;
   });
+  const recent = list.flatMap(project => Object.entries(project.papers).filter(([, item]) => item.openedAt)
+    .map(([key, item]) => ({ key: `${project.id}-${key}`, item, to: `/w/${project.id}/p/${encodeURIComponent(key)}`, side: project.name })))
+    .sort((a, b) => b.item.openedAt!.localeCompare(a.item.openedAt!)).slice(0, 8);
   const filteredEmpty = shown.length === 0 && (list.length > 0 || Boolean(query.trim()) || filter !== "all");
 
   const onCoverFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -182,25 +187,22 @@ export default function HomePage() {
     });
   };
 
-  return <main className="page page-wide workspace-home">
-    <header className="ws-home-head">
-      <div>
-        <h1>研究工作区</h1>
-      </div>
-      <div className="ws-home-tools">
-        <div className="ws-search">
-          <Input allowClear prefix={<SearchOutlined />} placeholder="搜索工作区：请输入关键词..." value={query} onChange={event => setQuery(event.target.value)} aria-label="搜索工作区" />
-        </div>
-        <Select<SortKey> className="ws-select" aria-label="排序" value={sort} onChange={setSort} options={[
-          { value: "opened", label: "最近打开" },
-          { value: "updated", label: "最近更新" },
-          { value: "created", label: "最近创建" },
-        ]} />
-        <Select<FilterKey> className="ws-select" aria-label="筛选" value={filter} onChange={setFilter} popupMatchSelectWidth={false} options={[
-          { value: "all", label: "全部工作区" },
-          { value: "filled", label: "有论文" },
-          { value: "empty", label: "空工作区" },
-        ]} />
+  return <main className="desk">
+    <header className="desk-bar">
+      <h1>研究工作区</h1>
+      <span className="desk-count">{list.length} 个</span>
+      <div className="desk-tools">
+          <Input allowClear prefix={<SearchOutlined />} aria-label="搜索工作区" placeholder="搜索工作区名称或描述" value={query} onChange={event => setQuery(event.target.value)} />
+          <Select<SortKey> {...glassMenuProps} aria-label="排序" value={sort} onChange={setSort} options={[
+            { value: "opened", label: "最近打开" },
+            { value: "updated", label: "最近更新" },
+            { value: "created", label: "最近创建" },
+          ]} />
+          <Select<FilterKey> {...glassMenuProps} aria-label="筛选" value={filter} onChange={setFilter} options={[
+            { value: "all", label: "全部" },
+            { value: "filled", label: "有论文" },
+            { value: "empty", label: "空工作区" },
+          ]} />
       </div>
     </header>
     {notice ? <p className="ws-notice" role="status">{notice}</p> : null}
@@ -216,10 +218,10 @@ export default function HomePage() {
             <div className="ws-cover"><WorkspaceCover cover={item.cover} image={item.coverImage} /></div>
             <div className="ws-card-body">
               <h2 title={item.name}>{item.name}</h2>
-              <p>{item.description || "\u00a0"}</p>
+              {item.description ? <p title={item.description}>{item.description}</p> : null}
               <div className="ws-meta">
                 <span><FileTextOutlined aria-hidden />{count} 篇论文</span>
-                <span><ClockCircleOutlined aria-hidden />最近更新：{relativeTime(projectUpdated(item))}</span>
+                <span title="最近更新"><ClockCircleOutlined aria-hidden />{relativeTime(projectUpdated(item))}</span>
               </div>
             </div>
           </Link>
@@ -236,6 +238,10 @@ export default function HomePage() {
       })}
       {filteredEmpty ? <p className="ws-filter-empty">没有符合条件的工作区</p> : null}
     </div>
+    {recent.length ? <section className="home-recent" aria-labelledby="recent-title">
+      <h2 id="recent-title">最近打开的论文</h2>
+      <div className="home-card"><PaperLines items={recent} /></div>
+    </section> : null}
     <CreateWorkspace open={creating} onClose={() => setCreating(false)} />
     <WorkspaceRenameDialog project={list.find(item => item.id === renameId) ?? null} onClose={() => setRenameId(null)} />
     <input ref={fileRef} hidden type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={onCoverFile} />
