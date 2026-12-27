@@ -88,6 +88,40 @@ class ProviderResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.papers), 1)
         self.assertIn("历史缓存", result.warning)
 
+    async def test_truncated_bulk_stream_uses_the_same_query_history(self):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=PAYLOAD))) as client:
+            await search.search_semantic_scholar(client, "deep learning", 0, 10, None, None, "date")
+        self.age_cache(2)
+        partial = b'{"data":[{"paperId":"temp","title":"Partial preview"},'
+        interrupted = httpx.MockTransport(lambda r: httpx.Response(200, content=partial))
+        with patch.object(search.httpx, "AsyncClient", return_value=httpx.AsyncClient(transport=interrupted)):
+            snapshots = [item async for item in search.search_papers_stream(
+                "deep learning", 1, 1, "date", "semantic_scholar", None, None)]
+        self.assertEqual([p.title for p in snapshots[1]["papers"]], ["Partial preview"])
+        result = snapshots[-1]
+        self.assertEqual([p.title for p in result["papers"]], ["Deep learning"])
+        self.assertIn("历史缓存", result["source_warnings"]["semantic_scholar"])
+        self.assertIn("semantic_scholar", result["source_cached_at"])
+        self.assertEqual(result["pending_sources"], [])
+
+    async def test_truncated_bulk_stream_reports_failure_without_matching_history(self):
+        interrupted = httpx.MockTransport(lambda r: httpx.Response(200, content=b'{"data":['))
+        with patch.object(search.httpx, "AsyncClient", return_value=httpx.AsyncClient(transport=interrupted)):
+            result = await search.search_papers("paper", 1, 10, "date", "semantic_scholar", None, None)
+        self.assertEqual(result["papers"], [])
+        self.assertEqual(result["source_cached_at"], {})
+        self.assertIn("无法解析", result["source_errors"]["semantic_scholar"])
+        self.assertEqual(result["source_status"][0]["status"], "upstream")
+
+    async def test_interrupted_preview_survives_if_no_cache_is_available(self):
+        partial = b'{"data":[{"paperId":"temp","title":"Partial preview"},'
+        interrupted = httpx.MockTransport(lambda r: httpx.Response(200, content=partial))
+        with patch.object(search.httpx, "AsyncClient", return_value=httpx.AsyncClient(transport=interrupted)):
+            result = await search.search_papers("paper", 1, 1, "date", "semantic_scholar", None, None)
+        self.assertEqual([p.title for p in result["papers"]], ["Partial preview"])
+        self.assertEqual(result["source_cached_at"], {})
+        self.assertIn("无法解析", result["source_errors"]["semantic_scholar"])
+
     async def test_expired_history_is_not_used(self):
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=PAYLOAD))) as client:
             await self.fetch(client)
@@ -122,12 +156,49 @@ class ProviderResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(papers[0].sources, ["semantic_scholar"])
         self.assertEqual(total, 14902)
 
+    async def test_filtered_relevance_pages_refill_after_an_entire_rejected_batch(self):
+        # A provider can return missing or stale years despite the requested range.
+        rows = [{"paperId": str(i), "title": f"Paper {i}", "year": year}
+                for i, year in enumerate([None, 2020, 2023, 2023, 2024, 2023, 2023])]
+
+        async def reply(client, url, params, headers, label):
+            start = params["offset"]
+            return httpx.Response(200, json={"total": len(rows), "data": rows[start:start + params["limit"]]})
+
+        with patch.object(search, "search_arxiv", new=AsyncMock(return_value=([], 0))), \
+             patch.object(search, "request", new=reply):
+            for source in ("all", "semantic_scholar"):
+                with self.subTest(source=source):
+                    first = await search.search_papers("paper", 1, 2, "relevance", source, 2023, 2023)
+                    second = await search.search_papers("paper", 2, 2, "relevance", source, 2023, 2023)
+                    self.assertEqual([p.id for p in first["papers"]], ["s2:2", "s2:3"])
+                    self.assertEqual([p.id for p in second["papers"]], ["s2:5", "s2:6"])
+                    self.assertEqual(first["omitted_unknown_year"], 1)
+                    self.assertEqual(second["total"], 4)
+
+    async def test_direct_relevance_search_never_leaks_rejected_years(self):
+        rows = [{"paperId": "a", "title": "Old", "year": 2021},
+                {"paperId": "b", "title": "New", "year": 2023}]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json={"total": 2, "data": rows}))) as client:
+            papers, total = await search.search_semantic_scholar(client, "paper", 0, 2, 2023, None)
+        self.assertEqual([p.id for p in papers], ["s2:b"])
+        self.assertEqual(total, 1)
+
     async def test_relevance_search_stops_after_1000(self):
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: self.fail("must not call upstream"))) as client:
             result = await search.run_source("semantic_scholar", lambda: search.search_semantic_scholar(client, "deep learning", 1000, 10, None, None))
         self.assertEqual(result.papers, [])
         self.assertIn("1000", result.warning)
         self.assertEqual(result.total, 1000)
+
+    async def test_filtered_relevance_stops_after_1000_before_fetching_prefix(self):
+        with patch.object(search, "request", new=AsyncMock(return_value=httpx.Response(200, json=PAYLOAD))) as fetch:
+            result = await search.search_papers("paper", 101, 10, "relevance", "semantic_scholar", 2023, None)
+        fetch.assert_not_awaited()
+        self.assertEqual(result["papers"], [])
+        self.assertIn("1000", result["source_warnings"]["semantic_scholar"])
+        self.assertEqual(result["total"], 1000)
 
     async def test_short_429_then_success_does_not_cool_down(self):
         calls = 0

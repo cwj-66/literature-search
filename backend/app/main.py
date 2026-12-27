@@ -26,7 +26,7 @@ from app.services.analysis import analysis, analysis_store, attribution
 from app.services.knowledge_graph import knowledge_graph, themes, tools as knowledge_tools
 from app.services.papers import ccf, library, metadata, upload
 from app.services.retrieval import hybrid, recommend, relate, relation_precompute, suggest, tools as relation_tools
-from app.services.retrieval.search import SourceFailure, fetch_paper, normalize_query, search_papers, search_papers_stream, semantic_enabled, semantic_has_key
+from app.services.retrieval.search import SourceFailure, cached_paper, fetch_paper, normalize_query, search_papers, search_papers_stream, semantic_enabled, semantic_has_key
 import app.tools.analyze_paper as analyze_tool
 import app.tools.index_paper as index_tool
 import app.tools.parse_paper as parse_tool
@@ -279,10 +279,21 @@ async def import_paper(payload: ImportRequest, response: Response):
         raise HTTPException(status_code=400, detail=str(exc)) from None
     try:
         existing = await asyncio.to_thread(library.get_paper, reference)
-        if existing:
+        if existing and (existing.pdf_url or payload.snapshot is None):
             return {"paper": existing, "created": False}
         if payload.snapshot is not None:
             paper = library.paper_from_snapshot(reference, payload.snapshot)
+            if paper is not None:
+                # Prefer the provider's exact record, including its PDF and alternate IDs.
+                cached = cached_paper(reference)
+                if cached:
+                    paper = cached if cached.pdf_url or not paper.pdf_url else cached.model_copy(update={"pdf_url": paper.pdf_url})
+            if existing:
+                if paper and paper.pdf_url:
+                    existing = await asyncio.to_thread(library.fill_missing_pdf, existing.local_id, paper.pdf_url)
+                    if not existing:
+                        raise HTTPException(status_code=409, detail="论文已被移除，请刷新后重试")
+                return {"paper": existing, "created": False}
             if paper is None:
                 raise HTTPException(status_code=400, detail="论文快照缺少标题，无法直接入库")
         else:

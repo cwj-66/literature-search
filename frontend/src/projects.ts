@@ -144,8 +144,13 @@ export const projects = {
       return { ...project, papers };
     }) });
   },
-  removePaper(key: string) {
-    patchCurrent(project => { const papers = { ...project.papers }; delete papers[key]; return { ...project, papers }; });
+  removePaper(key: string, projectId = state.currentId) {
+    commit({ ...state, projects: state.projects.map(project => {
+      if (project.id !== projectId) return project;
+      const papers = { ...project.papers };
+      delete papers[key];
+      return { ...project, papers };
+    }) });
   },
   /** Delete a paper from the local workspace copies when it leaves the library entirely. */
   removePaperEverywhere(ref: string) {

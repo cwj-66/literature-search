@@ -112,7 +112,7 @@ export interface ResearchTask {
   discovered_paper_ids?: string[];
   reading_status?: Record<string, { status: string; basis: "full_text" | "abstract" | "unavailable"; evidence_count: number }>;
   papers?: Paper[];
-  evidence?: { evidence_id: string; paper_id?: string; quote: string; material?: string }[];
+  evidence?: { evidence_id: string; paper_id?: string; quote?: string; material?: string; basis?: string; verified?: boolean }[];
   referenced_evidence_ids?: string[];
   task_id: string;
   status: "waiting" | "done" | string;

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Button, Dropdown, Tooltip, message } from "antd";
 import { CheckOutlined, DownOutlined, PlusOutlined, StarFilled, StarOutlined } from "@ant-design/icons";
 import { useLocation } from "react-router-dom";
-import { importPaper } from "../api";
+import { collectPaper } from "../api";
 import { findKey, projects, useProjects } from "../projects";
 import type { Paper } from "../types";
 import { workspaceContext } from "../workspace";
@@ -11,6 +11,7 @@ function snapshotOf(paper: Paper) {
   return {
     title: paper.title, authors: paper.authors, year: paper.year,
     venue: paper.venue, abstract: paper.abstract, url: paper.url,
+    pdf_url: paper.pdf_url && paper.pdf_url.length <= 2048 ? paper.pdf_url : undefined,
     citation_count: paper.citation_count,
   };
 }
@@ -28,7 +29,7 @@ export function CollectButton({ paper, onSaved, size = "small", iconOnly, compac
   async function collectTo(projectId: string, projectName: string) {
     setLoading(true); setError("");
     try {
-      const { paper: saved } = await importPaper(paper.id, paper.authors.length || paper.abstract ? snapshotOf(paper) : undefined);
+      const saved = await collectPaper(projectId, projectName, paper.id, paper.authors.length || paper.abstract ? snapshotOf(paper) : undefined);
       projects.addTo(projectId, saved);
       if (!target) message.success(`已收藏到「${projectName}」`);
       onSaved?.(saved);

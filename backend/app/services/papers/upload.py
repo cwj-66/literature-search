@@ -77,5 +77,6 @@ async def ingest_pdf(data: bytes, filename: str | None, workspace_id: str | None
     )
     saved, created = await asyncio.to_thread(library.save_paper, paper, paper.id,
         workspace_id=workspace_id, document={"text": body, "filename": name, "structure": structure})
-    indexed = await index_tool.index_paper(saved.local_id, text=body, title=saved.title, workspace_id=workspace_id)
+    indexed = await index_tool.index_paper(saved.local_id, text=body, title=saved.title,
+                                           workspace_id=workspace_id, require_library_paper=True)
     return {"paper": saved, "created": created, "index": indexed}

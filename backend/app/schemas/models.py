@@ -49,6 +49,7 @@ class ImportSnapshot(BaseModel):
     year: int | None = Field(None, ge=1900, le=2100)
     venue: str | None = Field(None, max_length=300)
     url: str | None = Field(None, max_length=500)
+    pdf_url: str | None = Field(None, max_length=2048)
     citation_count: int | None = Field(None, ge=0)
 
 

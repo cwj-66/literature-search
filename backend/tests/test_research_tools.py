@@ -172,6 +172,22 @@ class ResearchToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["year_distribution"], [{"year": 2024, "count": 1}])
         self.assertTrue(any("不能代表" in warning for warning in stats["warnings"]))
 
+    async def test_trends_count_each_library_paper_once_across_aliases(self):
+        refs = [self.b.local_id, self.a.id, self.b.id, self.a.local_id]
+        workspaces.add("one", self.b.local_id)
+        for context, args in (
+            (ToolContext(selected_paper_ids=refs), {}),
+            (self.ctx, {"paper_ids": refs}),
+            (ToolContext(accessible_paper_ids=refs), {"paper_ids": refs}),
+        ):
+            with self.subTest(scope=context.scope, requested=bool(args)):
+                stats = await knowledge_tools.execute("analyze_research_trends", args, context)
+                self.assertEqual(stats["sample_size"], 2)
+                self.assertEqual(stats["paper_ids"], [self.b.id, self.a.id])
+                self.assertEqual(stats["year_distribution"], [
+                    {"year": 2024, "count": 1}, {"year": 2025, "count": 1},
+                ])
+
 
     async def test_processing_reuses_saved_source_and_index(self):
         documents.save(self.a.local_id, self.a.id, "saved source", "a.pdf")

@@ -54,7 +54,8 @@ export function SearchBox({ value, query, busy, onChange, onSearch }: {
     <Input.Search className="search-input" value={value} placeholder="输入研究问题、关键词或论文标题" aria-label="论文关键词" prefix={<SearchOutlined aria-hidden />}
       enterButton="检索" maxLength={300} allowClear loading={busy} autoComplete="off" autoFocus={window.matchMedia("(pointer: fine)").matches}
       role="combobox" aria-expanded={shown} aria-controls="sbox-list" aria-autocomplete="list" aria-activedescendant={marked >= 0 ? `sbox-${marked}` : undefined}
-      onClick={show} onChange={event => { onChange(event.target.value); setMarked(-1); show(); }} onSearch={() => go(options[marked]?.query ?? value)} />
+      onClick={show} onChange={event => { onChange(event.target.value); setMarked(-1); show(); }}
+      onSearch={(text, _event, info) => { if (info?.source !== "clear") go(options[marked]?.query ?? text); }} />
     {/* Pressing inside must not take the focus away from the field, or the list would close first. */}
     {shown ? <div className="sbox-panel" onMouseDown={event => event.preventDefault()}>
       {options.length && !typed ? <p className="sbox-head">最近搜索<button type="button" className="desk-link" onClick={() => forget([])}>清空</button></p> : null}

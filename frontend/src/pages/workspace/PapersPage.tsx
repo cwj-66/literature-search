@@ -49,9 +49,8 @@ export default function PapersPage() {
     if (uploading) return;
     setUploading(true); setUploadError(""); setUploadNote("");
     try {
-      const result = await uploadPaper(file, id);
-      projects.select(id);
-      projects.add(result.paper);
+      const result = await uploadPaper(file, id, project!.name);
+      projects.addTo(id, result.paper);
       if (result.index.status === "completed") setUploadNote(`已解析并写入向量库，共 ${result.index.chunk_count} 段`);
       else setUploadError(result.index.message || "向量入库失败");
     } catch (err) {
@@ -78,11 +77,12 @@ export default function PapersPage() {
   const pinnedAny = shown.some(([, item]) => item.pinnedAt);
   const act = (change: () => void) => { projects.select(id); change(); };
   async function removePaper(key: string) {
+    setActionError("");
     try {
-      await prepareWorkspace(id, project!.name, Object.keys(project!.papers));
+      // Removing one paper must not re-import unrelated, possibly stale references.
+      await prepareWorkspace(id, project!.name, []);
       await removeWorkspacePapers(id, [key]);
-      projects.select(id);
-      projects.removePaper(key);
+      projects.removePaper(key, id);
     } catch (err) { setActionError(err instanceof Error ? err.message : "移出论文失败"); }
   }
   return <main className="desk">

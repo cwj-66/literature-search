@@ -8,6 +8,7 @@ import { Link } from "react-router-dom";
 import { useState } from "react";
 import { Modal } from "antd";
 import { evidenceLabels } from "../presentation";
+import { citationKind } from "../researchPresentation";
 import { paperLocation } from "../workspace";
 import "katex/dist/katex.min.css";
 
@@ -35,14 +36,17 @@ export function remarkEvidence() {
 }
 
 type CitationEvidence = {
-  evidence_id: string; paper_id?: string; quote?: string; material?: string; basis?: string;
+  evidence_id: string; paper_id?: string; quote?: string; material?: string; basis?: string; verified?: boolean;
   section?: string | null; section_path?: string[]; page_start?: number | null; page_end?: number | null;
 };
 
 export function EvidenceExcerpt({ source, label, title, path }: { source: CitationEvidence; label: string; title?: string; path?: string }) {
   const abstractSection = /^(abstract|摘要)$/i.test((source.section_path?.slice(-1)[0] || source.section || "").trim());
-  const kind = source.material === "model_summary" ? "模型摘要（非原文）" : source.material === "note" ? "研究笔记（非原文）"
-    : source.basis === "full_text" ? abstractSection ? "摘要原文（取自全文）" : "正文原文" : source.basis === "abstract" ? "摘要原文" : "检索片段（资料类型未标明）";
+  const { original, label: material } = citationKind(source);
+  const hasText = typeof source.quote === "string" && Boolean(source.quote.trim());
+  const kind = !original ? material : !hasText ? "未保存摘录"
+    : source.basis === "full_text" ? abstractSection || source.material === "abstract" ? "摘要原文（取自全文）" : "正文原文"
+    : source.basis === "abstract" ? "摘要原文" : material;
   const section = source.section_path?.filter(Boolean).join(" › ") || source.section;
   const page = source.page_start != null && source.page_start > 0
     ? `第 ${source.page_start}${source.page_end != null && source.page_end > source.page_start ? `–${source.page_end}` : ""} 页` : "";
@@ -50,7 +54,7 @@ export function EvidenceExcerpt({ source, label, title, path }: { source: Citati
     <div className="citation-excerpt-meta"><strong>{label}</strong><span>{kind}</span></div>
     <h3>{title || "论文标题未记录"}</h3>
     {section || page ? <p className="citation-excerpt-location">{[section, page].filter(Boolean).join("，")}</p> : null}
-    {source.quote?.trim() ? <blockquote>{source.quote}</blockquote> : <p className="citation-excerpt-missing">这条历史记录没有保存原文片段，可打开论文查看。</p>}
+    {hasText ? <blockquote>{source.quote}</blockquote> : <p className="citation-excerpt-missing">这条历史记录没有保存原文片段，可打开论文查看。</p>}
     {path ? <Link to={path} className="citation-paper-link">查看完整论文</Link> : null}
   </section>;
 }

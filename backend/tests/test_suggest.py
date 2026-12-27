@@ -34,6 +34,19 @@ class SuggestTests(unittest.TestCase):
         self.assertEqual((item["kind"], item["cited_by"], item["citation_count"], item["abstract"]), ("shared", ["local-1", "local-2"], 12, "text"))
         self.assertEqual(item["alike"], [{"paper": "local-1", "terms": ["verbal feedback"]}])
 
+    def test_unidentified_reference_keeps_a_later_resolvable_candidate(self):
+        result = self.run_with(
+            [{"id": "title:retrievalsystems", "title": "Retrieval systems", "paper_id": None,
+              "papers": ["paper:local-1"]},
+             {"id": "title:unknown", "title": "Unknown work", "paper_id": None,
+              "papers": ["paper:local-2"]}],
+            {"local-2": [candidate("arxiv:2401.12345", "Retrieval Systems", ["out"])]})
+        self.assertEqual([item["id"] for item in result["items"]], ["arxiv:2401.12345"])
+        match = result["items"][0]
+        self.assertEqual(match["kind"], "shared")
+        self.assertEqual(match["cited_by"], ["local-1", "local-2"])
+        self.assertEqual(match["aliases"], ["arxiv:2401.12345"])
+
     def test_kinds_and_papers_already_collected(self):
         result = self.run_with([], {"local-1": [
             candidate("arxiv:2", "Seed 2", ["out"]), candidate("x:1", "Cited", ["out"]), candidate("x:2", "Newer", ["in"]),

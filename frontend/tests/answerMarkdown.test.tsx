@@ -52,3 +52,19 @@ test('citations inside code remain literal code',()=>{
   assert.match(html,/<code>\[E0001\]<\/code>/);
   assert.equal((html.match(/class="cite-mark"/g)||[]).length,1);
 });
+
+test('an empty historical excerpt is never labeled as available original text', () => {
+  const html = renderToStaticMarkup(<EvidenceExcerpt label="来源 1"
+    source={{evidence_id:'E0001', basis:'full_text', material:'original'}} />);
+  assert.match(html, /没有保存原文片段/);
+  assert.doesNotMatch(html, /正文原文|<blockquote>/);
+});
+
+test('research evidence respects material and verification when the basis is incomplete', () => {
+  const renderEvidence = (material: string, verified?: boolean) => renderToStaticMarkup(
+    <EvidenceExcerpt label="来源 1" source={{evidence_id:'E0001', material, verified, quote:'Excerpt'}} />);
+  assert.match(renderEvidence('abstract'), /摘要原文/);
+  assert.match(renderEvidence('note'), /研究笔记（非原文）/);
+  assert.match(renderEvidence('original', false), /未经核实/);
+  assert.doesNotMatch(renderEvidence('original', false), /正文原文/);
+});

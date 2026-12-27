@@ -79,7 +79,11 @@ class _Pool:
                 if value and not entry.get(field):
                     entry[field] = value
             entry["citation_count"] = max((n for n in (entry["citation_count"], values.get("citation_count")) if n is not None), default=None)
-        entry["aliases"] = list(dict.fromkeys([*entry["aliases"], *keys]))
+        # Title-only references participate in matching, but cannot be opened.
+        aliases = dict.fromkeys([*entry["aliases"], *keys])
+        entry["aliases"] = [key for key in aliases if not key.startswith("ref:")]
+        if entry["aliases"]:
+            entry["id"] = entry["aliases"][0]
         for name in names:
             self.by_key[name] = entry
         return entry

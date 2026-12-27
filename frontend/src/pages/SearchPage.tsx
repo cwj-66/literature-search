@@ -23,18 +23,10 @@ function lastSheet(key: string): SearchResponse | null {
   } catch { return null; }
 }
 function keepSheet(key: string, data: SearchResponse) {
-  try { localStorage.setItem(LAST_KEY, JSON.stringify({ key, data })); } catch { return; }
-}
-
-function SourceRetry({ seconds, loading, onRetry }: { seconds: number; loading: boolean; onRetry: () => void }) {
-  const [left, setLeft] = useState(seconds);
-  useEffect(() => {
-    setLeft(seconds);
-    if (seconds <= 0) return;
-    const timer = window.setInterval(() => setLeft(value => Math.max(0, value - 1)), 1000);
-    return () => window.clearInterval(timer);
-  }, [seconds]);
-  return <Button size="small" disabled={left > 0} loading={loading} onClick={onRetry}>{left > 0 ? `${left} 秒后重试` : "重试"}</Button>;
+  try {
+    if (data.papers.length) localStorage.setItem(LAST_KEY, JSON.stringify({ key, data }));
+    else if (lastSheet(key)) localStorage.removeItem(LAST_KEY);
+  } catch { return; }
 }
 
 export default function SearchPage() {
@@ -51,6 +43,7 @@ export default function SearchPage() {
   };
   const yearFrom = year("year_from");
   const yearTo = year("year_to");
+  const invalidYears = Boolean(yearFrom && yearTo && Number(yearFrom) > Number(yearTo));
   const requested = Number(params.get("page"));
   const page = Number.isInteger(requested) && requested >= 1 && requested <= 1000000 ? requested : 1;
   const pageSize = params.get("page_size") === "20" ? 20 : 10;
@@ -63,7 +56,7 @@ export default function SearchPage() {
   const [error, setError] = useState("");
   // Keep the current sheet in place during a refinement, but never show it for another query.
   const sheetKey = JSON.stringify([q, page, pageSize, sort, source, yearFrom, yearTo]);
-  const [sheet, setSheet] = useState<{ key: string; query: string; data: SearchResponse } | null>(() => {
+  const [sheet, setSheet] = useState<{ key: string; query: string; data: SearchResponse; fallback?: boolean } | null>(() => {
     const data = lastSheet(sheetKey);
     return data && { key: sheetKey, query: q, data };
   });
@@ -71,6 +64,7 @@ export default function SearchPage() {
   const stale = Boolean(result && sheet?.key !== sheetKey);
   const resultsPanel = useRef<HTMLElement>(null);
   const [retry, setRetry] = useState(0);
+  const [retryLeft, setRetryLeft] = useState(0);
   const previousRetry = useRef(0);
   const inWorkspace = /^\/w\/[^/]+\//.test(location.pathname);
   const showCitations = !inWorkspace;
@@ -90,14 +84,21 @@ export default function SearchPage() {
   }, []);
   useEffect(() => { document.title = pageTitle(`${q} · 论文搜索`); }, [q]);
 
+  useEffect(() => { setDraft(q); }, [q]);
   useEffect(() => {
-    setDraft(q);
     setFromDraft(yearFrom ? Number(yearFrom) : null);
     setToDraft(yearTo ? Number(yearTo) : null);
-  }, [q, yearFrom, yearTo]);
+  }, [yearFrom, yearTo]);
 
   useEffect(() => {
-    if (yearFrom && yearTo && Number(yearFrom) > Number(yearTo)) {
+    if (retryLeft <= 0) return;
+    const timer = window.setTimeout(() => setRetryLeft(value => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [retryLeft]);
+
+  useEffect(() => {
+    setRetryLeft(0);
+    if (invalidYears) {
       setSheet(null);
       setError("起始年份不能晚于结束年份");
       setLoading(false);
@@ -112,10 +113,14 @@ export default function SearchPage() {
       setPending(data.pending_sources ?? []);
       if (!showSearchFrame(data, Boolean(kept))) return;
       receivedProgress = true;
-      if (kept && !data.papers.length && Object.keys(data.source_errors).length) return;
+      setRetryLeft(Math.max(0, ...Object.values(data.source_retry_after ?? {})));
+      if (kept && !data.papers.length && Object.keys(data.source_errors).length) {
+        // Preserve readable rows, but surface the current failure and retry window.
+        setSheet({ key: sheetKey, query: q, fallback: true, data: { ...data, papers: kept.papers, total: kept.total } });
+        return;
+      }
       setSheet({ key: sheetKey, query: q, data });
-      if (!data.papers.length) return;
-      if (asked) rememberSearch(q);
+      if (asked && data.papers.length) rememberSearch(q);
       if (!data.pending_sources?.length) keepSheet(sheetKey, data);
     };
     let prefetchTimer = 0;
@@ -162,13 +167,22 @@ export default function SearchPage() {
     setParams(next);
   }
 
+  const yearsUnchanged = String(fromDraft ?? "") === yearFrom && String(toDraft ?? "") === yearTo;
+  const sourceErrors = Object.entries(result?.source_errors ?? {});
+  function retrySearch() {
+    if (!loading && !invalidYears && retryLeft <= 0) setRetry(v => v + 1);
+  }
   function submit(query = draft) {
     if (!query.trim()) return;
+    if (query.trim() === q && page === 1 && yearsUnchanged && (error || sourceErrors.length)) {
+      retrySearch();
+      return;
+    }
     patch({ q: query.trim(), year_from: fromDraft ? String(fromDraft) : null, year_to: toDraft ? String(toDraft) : null }, true);
   }
 
   function applyYears() {
-    if (String(fromDraft ?? "") === yearFrom && String(toDraft ?? "") === yearTo) return;
+    if (yearsUnchanged) return;
     patch({ year_from: fromDraft ? String(fromDraft) : null, year_to: toDraft ? String(toDraft) : null }, true);
   }
 
@@ -195,16 +209,17 @@ export default function SearchPage() {
     </label>
   </div>;
 
-  const sourceErrors = Object.entries(result?.source_errors ?? {});
+  const failure = error || (loading ? "" : sourceErrors.map(([key, text]) => `${SOURCE_LABEL[key] ?? key} 暂不可用：${text}`).join("；"));
   const sourceNotes = [
     ...Object.entries(result?.source_warnings ?? {}).map(([key, text]) => `${SOURCE_LABEL[key] ?? key}：${text}`),
     ...Object.entries(result?.source_cached_at ?? {}).map(([key, at]) => `${SOURCE_LABEL[key] ?? key} 暂用 ${new Date(at).toLocaleString("zh-CN")} 的缓存结果`),
   ];
-  const retrySeconds = Math.max(0, ...Object.values(result?.source_retry_after ?? {}));
   const received = result?.papers ?? [];
   const papers = showCitations && citeSort
     ? [...received].sort((a, b) => (b.citation_count ?? -1) - (a.citation_count ?? -1))
     : received;
+  const returnToFirst = page > 1 && !papers.length && !loading && !invalidYears
+    ? <Button onClick={() => patch({ page: null })}>返回第一页</Button> : null;
   const sortItems = [
     { key: "relevance", label: "综合" },
     { key: "date", label: "最新发表" },
@@ -226,14 +241,16 @@ export default function SearchPage() {
     </header>
     <span role="status" className="sr-only">{loading ? `正在检索${pending.map(key => SOURCE_LABEL[key] ?? key).join("、")}…` : ""}</span>
     <section ref={resultsPanel} className="results-main" aria-label="检索结果" aria-busy={loading} {...(stale ? { inert: "" } : {})}>
-      {received.length && sourceErrors.length ? <p className="results-note" role="status">{sourceErrors.map(([key, text]) => `${SOURCE_LABEL[key] ?? key} 暂不可用：${text}`).join("；")}</p> : null}
-      {error && !papers.length ? <Alert type="error" showIcon message={error} action={<SourceRetry seconds={retrySeconds} loading={loading} onRetry={() => setRetry(v => v + 1)} />} /> : null}
-      {error && papers.length ? <Alert type="warning" showIcon message={`${error}；已收到的结果保留如下`} action={<Button size="small" onClick={() => setRetry(v => v + 1)}>重试</Button>} /> : null}
-      {sourceErrors.length && !received.length && !loading ? <Alert type="warning" showIcon message={sourceErrors.map(([key, text]) => `${SOURCE_LABEL[key] ?? key} 暂不可用：${text}`).join("；")}
-        action={<SourceRetry seconds={retrySeconds} loading={loading} onRetry={() => setRetry(v => v + 1)} />} /> : null}
+      {failure ? <Alert type={error && !papers.length ? "error" : "warning"} showIcon
+        message={failure + (sheet?.fallback ? "；以下为上次检索结果" : error && papers.length ? "；已收到的结果保留如下" : "")}
+        action={invalidYears ? undefined : <Button size="small" disabled={retryLeft > 0} loading={loading} onClick={retrySearch}>
+          {retryLeft > 0 ? `${retryLeft} 秒后重试` : "重试"}
+        </Button>} /> : null}
       {sourceNotes.length ? <p className="results-note">{sourceNotes.join("；")}</p> : null}
       {loading && !papers.length ? <div className="row-skeletons" aria-hidden>{[0, 1, 2, 3, 4, 5].map(i => <Skeleton key={i} active title={{ width: `${62 - i % 3 * 9}%` }} paragraph={{ rows: 1, width: "38%" }} />)}</div> : null}
-      {result && !papers.length && !loading && !error && !sourceErrors.length ? <Empty description="没有找到相关论文。可以换用英文关键词，或放宽年份范围。" /> : null}
+      {result && !papers.length && !loading && !failure
+        ? <Empty description={page > 1 ? "本页没有找到相关论文。" : "没有找到相关论文。可以换用英文关键词，或放宽年份范围。"}>{returnToFirst}</Empty>
+        : returnToFirst}
       {papers.length ? <PaperBrowser label="检索结果列表" busy={stale || (loading && !pending.length)} entries={papers.map(paper => ({ key: paper.id, paper, href: paperLocation(paper.local_id ?? paper.id, here) }))}
         citations={showCitations}
         reading="pdf"

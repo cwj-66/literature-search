@@ -5,7 +5,7 @@ import ts from 'typescript';
 
 const source = readFileSync(new URL('../src/researchPresentation.ts', import.meta.url), 'utf8');
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { researchResults, researchSummary, researchHistory, researchHasActivity } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const { researchResults, researchSummary, researchHistory, researchHasActivity, researchCitations } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 const pool = Array.from({ length: 24 }, (_, i) => ({ id: `p:${i}`, title: `Paper number ${i}.` }));
 
 test('24 candidates do not become 24 recommended cards', () => {
@@ -59,4 +59,45 @@ test('follow-up discussion receives the saved reason and actual abstract', () =>
   assert.match(history, /Retrieves patches during autoregressive/);
   assert.match(history, /"http_status":429/);
   assert.match(history, /OpenAlex fallback/);
+});
+
+test('old single-source snapshots and sparse recommendations still render as cards', () => {
+  const old = { id: 'arxiv:1', title: 'An old result', source: 'arxiv' };
+  const current = { id: 'current', sources: ['arxiv', 'semantic_scholar'], authors: ['A'] };
+  const result = researchResults({ task: { recommended: [old, current], candidates: [{ id: 'no-source' }] } });
+  assert.deepEqual(result.recommended[0].sources, ['arxiv']);
+  assert.deepEqual(result.recommended[0].authors, []);
+  assert.deepEqual(result.candidates[0].sources, []);
+  assert.deepEqual(result.recommended[1], current);
+  assert.deepEqual(researchResults({ papers: [old], task: { answer: old.title } }).recommended[0].sources, ['arxiv']);
+  assert.equal(old.sources, undefined);
+});
+
+test('an old citation can omit its excerpt without breaking the process panel or export', () => {
+  const task = { answer: '[E0001][E0002][E0003][E0004]', evidence: [
+    { evidence_id: 'E0001', material: 'original' },
+    { evidence_id: 'E0002', quote: null },
+    { evidence_id: 'E0003', quote: '  ' },
+    { evidence_id: 'E0004', quote: ' {"id":"old-metadata"}' },
+  ] };
+  assert.deepEqual(researchCitations({ task }), []);
+});
+
+test('only original text and abstracts count as direct citations and exports retain other labels', () => {
+  const evidence = [
+    { evidence_id: 'E0001', material: 'original', quote: 'Direct quotation.' },
+    { evidence_id: 'E0002', material: 'model_summary', quote: 'Model summary.' },
+    { evidence_id: 'E0003', material: 'note', quote: 'Research note.' },
+    { evidence_id: 'E0004', material: 'abstract', quote: 'Quoted abstract.' },
+    { evidence_id: 'E0005', material: 'metadata', quote: 'Source metadata.' },
+    { evidence_id: 'E0006', quote: 'No type was saved.' },
+    { evidence_id: 'E0007', material: 'original', quote: 'No match.', verified: false },
+    { evidence_id: 'E0008', basis: 'full_text', quote: 'Older text.' },
+    { evidence_id: 'E0009', material: 'original', quote: 'Not cited.' },
+  ];
+  const task = { evidence: [...evidence, evidence[0]], referenced_evidence_ids: evidence.slice(0, -1).map(e => e.evidence_id) };
+  const citations = researchCitations({ task });
+  assert.deepEqual(citations.filter(e => e.original).map(e => e.evidence_id), ['E0001', 'E0004', 'E0008']);
+  assert.deepEqual(citations.filter(e => !e.original).map(e => e.label), ['模型摘要（非原文）', '研究笔记（非原文）', '资料类型未标明', '未经核实']);
+  assert.deepEqual(researchCitations({ task: { ...task, referenced_evidence_ids: [], answer: '[E0001]' } }), []);
 });

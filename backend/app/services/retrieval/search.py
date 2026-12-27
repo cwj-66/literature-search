@@ -452,6 +452,11 @@ async def request(client: httpx.AsyncClient, url: str, params: dict, headers: di
                             key: value for key, value in upstream.headers.items()
                             if key.lower() not in ("content-encoding", "content-length")
                         }, content=bytes(body))
+            except ijson.JSONError as exc:
+                failure = SourceFailure(f"{label} 批量检索返回了无法解析的内容")
+                if stale is not None:
+                    return record_cache(stale, True, failure=failure)
+                raise failure from exc
             except httpx.HTTPError as exc:
                 if stale is not None:
                     return record_cache(stale, True, failure=SourceFailure(f"{label} 请求失败", code="timeout" if isinstance(exc, httpx.TimeoutException) else "network"))
@@ -668,8 +673,8 @@ def deduplicate(papers):
     return result
 
 
-async def search_s2_relevance(client, query: str, offset: int, limit: int, year_from: int | None, year_to: int | None) -> tuple[list[PaperOut], int]:
-    """One page of Semantic Scholar relevance search. The API serves at most 1000 hits."""
+async def _relevance_batch(client, query: str, offset: int, limit: int, year_from: int | None, year_to: int | None) -> tuple[list[PaperOut], int]:
+    """One raw page of Semantic Scholar relevance search. The API serves at most 1000 hits."""
     words = re.findall(r"[\w]+", query, flags=re.UNICODE)
     if not words:
         raise SourceFailure("请输入有效的检索关键词")
@@ -689,7 +694,8 @@ async def search_s2_relevance(client, query: str, offset: int, limit: int, year_
     payload = response.json()
     if not isinstance(payload.get("data"), list):
         raise SourceFailure("Semantic Scholar 检索返回了无法解析的内容")
-    papers = [paper for item in payload["data"] if (paper := map_s2_paper(item)) and year_matches(paper, year_from, year_to)]
+    # unique_prefix must see a nonempty batch even when every year is ineligible.
+    papers = [paper for item in payload["data"] if (paper := map_s2_paper(item))]
     estimate = payload.get("total")
     total = estimate if isinstance(estimate, int) else len(papers)
     if state is not None:
@@ -697,6 +703,20 @@ async def search_s2_relevance(client, query: str, offset: int, limit: int, year_
         if total > S2_RELEVANCE_CAP:
             state["total_limited"] = True
     return papers, total
+
+
+async def search_s2_relevance(client, query: str, offset: int, limit: int, year_from: int | None, year_to: int | None) -> tuple[list[PaperOut], int]:
+    if offset >= S2_RELEVANCE_CAP or (year_from is None and year_to is None):
+        return await _relevance_batch(client, query, offset, limit, year_from, year_to)
+    # Filter the same prefix for each page so rejected rows cannot shift results
+    # across page boundaries or make a nonempty search look empty.
+    rows, total = await unique_prefix(
+        lambda start, size: _relevance_batch(client, query, start, size, year_from, year_to),
+        offset + limit, S2_RELEVANCE_CAP, year_from, year_to)
+    state = _CACHE_STATUS.get()
+    if state is not None:
+        state["windowed"] = offset > 0
+    return rows[offset:offset + limit], total
 
 
 async def search_semantic_scholar(client: httpx.AsyncClient, query: str, offset: int, limit: int, year_from: int | None, year_to: int | None, sort: str = "relevance") -> tuple[list[PaperOut], int]:
@@ -860,6 +880,9 @@ async def unique_prefix(fetcher, target: int, maximum: int, year_from: int | Non
         raw_offset += size
         if raw_offset >= total or not batch:
             break
+    if year_from is not None or year_to is not None:
+        # Don't advertise pages for rows that were already rejected or deduplicated.
+        total = len(papers) + max(0, min(total, maximum) - raw_offset)
     return papers, total
 
 
@@ -1060,7 +1083,10 @@ async def search_papers_stream(query: str, page: int, page_size: int, sort: str,
             jobs.append(asyncio.create_task(worker("arxiv", lambda: arxiv_with_index_fallback(client, query, target, sort, year_from, year_to))))
         if source == "semantic_scholar" or (source == "all" and semantic_enabled()):
             pending.append("semantic_scholar")
-            if source == "all" and sort == "relevance" and not parse_view_groups(query):
+            if (sort in ("date", "date_asc") or parse_view_groups(query)
+                    or (source == "all" and (year_from is not None or year_to is not None))):
+                s2_call = lambda: search_semantic_scholar(client, query, 0, target, year_from, year_to, sort)
+            elif source == "all":
                 async def s2_call():
                     # Rank both prefixes together before slicing a mixed-source page.
                     rows, total = await unique_prefix(
@@ -1068,8 +1094,6 @@ async def search_papers_stream(query: str, page: int, page_size: int, sort: str,
                         target, S2_RELEVANCE_CAP, year_from, year_to)
                     _CACHE_STATUS.get()["windowed"] = False
                     return rows, min(total, S2_RELEVANCE_CAP)
-            elif sort in ("date", "date_asc") or parse_view_groups(query):
-                s2_call = lambda: search_semantic_scholar(client, query, 0, target, year_from, year_to, sort)
             else:
                 s2_call = lambda: search_semantic_scholar(client, query, offset, page_size, year_from, year_to, "relevance")
             jobs.append(asyncio.create_task(worker("semantic_scholar", s2_call)))
@@ -1103,7 +1127,9 @@ async def search_papers_stream(query: str, page: int, page_size: int, sort: str,
                     yield timed_out()
                     break
                 previous = results.get(result.name)
-                if result.error and previous:
+                # A complete cached fallback owns its timestamp and rows. Retain
+                # preview rows only when there was no fallback for this query.
+                if result.error and previous and not result.cached_at:
                     result.papers = previous.papers
                     result.total = previous.total
                 results[result.name] = result
@@ -1164,10 +1190,15 @@ def search_snapshot(query, page, page_size, sort, year_from, year_to, results, p
     }
 
 
-async def fetch_paper(paper_id: str, *, refresh: bool = False) -> PaperOut | None:
+def cached_paper(paper_id: str) -> PaperOut | None:
+    """Return the same provider metadata as the search result without a live request."""
     cached = _PAPERS.get(paper_id)
-    if not refresh and cached and cached[0] > time.monotonic():
-        return ccf.annotate(cached[1])
+    return ccf.annotate(cached[1]) if cached and cached[0] > time.monotonic() else None
+
+
+async def fetch_paper(paper_id: str, *, refresh: bool = False) -> PaperOut | None:
+    if not refresh and (cached := cached_paper(paper_id)) is not None:
+        return cached
     timeout = httpx.Timeout(25.0, connect=10.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         if paper_id.startswith("arxiv:"):

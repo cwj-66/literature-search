@@ -183,10 +183,143 @@ class FulltextQAIndexTests(unittest.IsolatedAsyncioTestCase):
         await self.run_job()
         updated,_=library.save_paper(PaperOut(id='arxiv:2402.00001',arxiv_id='2402.00001',doi='10.1234/alias',title='Alias paper'),'arxiv:2402.00001')
         self.assertEqual(p.local_id,updated.local_id)
+        self.assertEqual(documents.get_text(updated.id), TEXT)
+        self.assertEqual(documents.get_text(p.id), TEXT)
+        self.assertEqual(qa_index.status(p.local_id)["paper_id"], updated.id)
         await self.run_job()
         self.assertTrue(hybrid.load_chunks([updated.id]))
         self.assertFalse(hybrid.load_chunks([p.id]))
         self.assertEqual(qa_index.status(p.local_id)['paper_id'],updated.id)
+
+    async def test_alias_upgrade_while_parsing_uses_current_id_for_qa(self):
+        paper = PaperOut(id="doi:10.1234/update", doi="10.1234/update", title="Revised identity")
+        saved, _ = library.save_paper(paper, paper.id)
+        newer = paper.model_copy(update={"id": "arxiv:2402.00042", "arxiv_id": "2402.00042"})
+
+        async def finish_parse(_pdf):
+            library.save_paper(newer, newer.id)
+            return {"text": TEXT}
+
+        with patch.object(processing, "acquire_paper_fulltext", new=AsyncMock(
+                return_value={"status": "available", "pdf": b"%PDF"})), \
+             patch.object(processing, "parse_paper", new=finish_parse), \
+             patch.object(processing.index_tool, "index_paper", new=AsyncMock(
+                return_value={"status": "completed", "message": "ok"})):
+            self.assertEqual((await processing.process(saved.local_id))["status"], "completed")
+        self.assertEqual(qa_index.status(saved.local_id)["paper_id"], newer.id)
+        self.assertEqual(documents.get_text(newer.id), TEXT)
+
+    def save_separate_aliases(self):
+        first = PaperOut(id="doi:10.1234/bridge", doi="10.1234/bridge", title="Bridge")
+        second = PaperOut(id="arxiv:2402.00002", arxiv_id="2402.00002", title="Bridge")
+        a, _ = library.save_paper(first, first.id, workspace_id="w1",
+                                  document={"text": "Original evidence.", "filename": "a.pdf"})
+        b, _ = library.save_paper(second, second.id, workspace_id="w2",
+                                  document={"text": "Duplicate evidence.", "filename": "b.pdf"})
+        with connection() as db, db:
+            db.execute("UPDATE papers SET imported_at='2025-01-01' WHERE local_id=?", (a.local_id,))
+        bridge = second.model_copy(update={"doi": first.doi})
+        return a, b, bridge
+
+    async def test_merged_aliases_accept_new_fulltext_under_either_identifier(self):
+        a, b, bridge = self.save_separate_aliases()
+        merged, _ = library.save_paper(bridge, bridge.id)
+        self.assertTrue(documents.save(merged.local_id, merged.id, "Revised evidence.", "new.pdf"))
+        for key in (a.id, a.local_id, b.id, b.local_id):
+            self.assertEqual(documents.get_text(key), "Revised evidence.")
+        with connection() as db:
+            memberships = db.execute("SELECT workspace_id, local_id FROM workspace_papers").fetchall()
+            self.assertEqual({tuple(row) for row in memberships}, {("w1", merged.local_id), ("w2", merged.local_id)})
+
+    async def test_merged_aliases_drop_stale_jobs_and_evidence(self):
+        a, b, bridge = self.save_separate_aliases()
+        for paper in (a, b):
+            processing.enqueue(paper.local_id)
+            self.assertTrue(await self.run_job())
+        self.assertTrue(hybrid.keyword_search("Duplicate", [b.id], 5))
+        merged, _ = library.save_paper(bridge, bridge.id)
+        self.assertEqual(documents.get_text(merged.id), "Original evidence.")
+        self.assertIsNone(processing.status(b.local_id))
+        self.assertIsNone(qa_index.status(b.local_id))
+        self.assertFalse(hybrid.keyword_search("Duplicate", [b.id], 5))
+        self.assertTrue(await self.run_job())
+        self.assertTrue(hybrid.keyword_search("Original", [merged.id], 5))
+        self.assertFalse(hybrid.load_chunks([a.id]))
+        self.assertFalse(await self.run_job())
+
+    async def index_aliases(self, *papers):
+        async def embed(texts):
+            return "offline", await encode(texts)
+
+        index = processing.index_tool
+        with patch.object(embeddings, "embed_siliconflow", new=embed):
+            for paper in papers:
+                result = await index.index_paper(paper.local_id, text=documents.get_text(paper.id))
+                self.assertEqual(result["status"], "completed")
+
+    async def test_merged_aliases_keep_one_faiss_entry(self):
+        a, b, bridge = self.save_separate_aliases()
+        index = processing.index_tool
+        with patch.dict(os.environ, {"PAPER_FAISS_PATH": str(self.path / "merge.faiss")}):
+            await self.index_aliases(a, b)
+            merged, _ = library.save_paper(bridge, bridge.id)
+            self.assertIsNone(index.get_index_status(b.local_id))
+            self.assertEqual(index.get_index_status(merged.local_id)["chunk_count"], 1)
+            self.assertEqual(index._read_index(index.faiss_path()).ntotal, 1)
+
+    async def test_merge_cannot_attach_discarded_texts_vector_to_surviving_document(self):
+        a, b, bridge = self.save_separate_aliases()
+        processing.enqueue(a.local_id)
+        processing._finish(processing._claim(), "failed")
+        processing.enqueue(b.local_id)
+        processing._finish(processing._claim(), "completed")
+        with patch.dict(os.environ, {"PAPER_FAISS_PATH": str(self.path / "merge.faiss")}):
+            await self.index_aliases(b)
+            merged, _ = library.save_paper(bridge, bridge.id)
+            self.assertIsNone(processing.index_tool.get_index_status(merged.local_id))
+            self.assertEqual(processing.status(merged.local_id)["status"], "pending")
+            with patch.object(embeddings, "embed_siliconflow", new=AsyncMock(
+                    return_value=("offline", {"Original evidence.": [1., 0., .5]}))):
+                self.assertTrue(await processing.run_one())
+            self.assertEqual(processing.status(merged.local_id)["status"], "completed")
+            with connection() as db:
+                chunks = db.execute("SELECT text FROM vector_chunks WHERE paper_id=?", (merged.local_id,))
+                self.assertEqual([row["text"] for row in chunks], ["Original evidence."])
+
+    async def test_merge_retains_only_copy_of_fulltext_and_requeues_running_import(self):
+        a = PaperOut(id="arxiv:2402.00012", arxiv_id="2402.00012", title="Bridge")
+        b = PaperOut(id="doi:10.1234/sole", doi="10.1234/sole", title="Bridge")
+        first, _ = library.save_paper(a, a.id)
+        old, _ = library.save_paper(b, b.id,
+                                    document={"text": TEXT, "filename": "only.pdf", "structure": STRUCTURE})
+        with connection() as db, db:
+            db.execute("UPDATE papers SET imported_at='2025-01-01' WHERE local_id=?", (first.local_id,))
+        processing.enqueue(old.local_id)
+        self.assertEqual(processing._claim()[0], old.local_id)
+        self.assertTrue(await self.run_job())
+        merged, _ = library.save_paper(a.model_copy(update={"doi": b.doi}), a.id)
+        self.assertEqual(merged.local_id, first.local_id)
+        self.assertEqual(documents.get_text(merged.id), TEXT)
+        self.assertEqual(documents.get_structure(first.local_id), STRUCTURE)
+        self.assertIsNone(qa_index.status(old.local_id))
+        self.assertEqual(processing.status(first.local_id)["status"], "pending")
+        self.assertTrue(await self.run_job())
+        self.assertTrue(hybrid.keyword_search("graph", [a.id], 5))
+
+    async def test_unreadable_faiss_aborts_merge_without_losing_documents(self):
+        a, b, bridge = self.save_separate_aliases()
+        index = processing.index_tool
+        with patch.dict(os.environ, {"PAPER_FAISS_PATH": str(self.path / "merge.faiss")}):
+            await self.index_aliases(a, b)
+            original = index.faiss_path().read_bytes()
+            with patch.object(index, "_libs", side_effect=index.IndexStoreError("Unavailable")):
+                with self.assertRaises(OSError):
+                    library.save_paper(bridge, bridge.id)
+            self.assertEqual(library.get_paper(a.id).local_id, a.local_id)
+            self.assertEqual(library.get_paper(b.id).local_id, b.local_id)
+            self.assertEqual(documents.get_text(a.id), "Original evidence.")
+            self.assertEqual(documents.get_text(b.id), "Duplicate evidence.")
+            self.assertEqual(index.faiss_path().read_bytes(), original)
 
     async def test_neighbors_use_selected_paper_and_same_revision_only(self):
         self.save();await self.run_job()

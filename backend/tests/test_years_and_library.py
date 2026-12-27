@@ -132,6 +132,57 @@ class YearsAndLibraryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(bad.status_code, 400)
                 self.assertIsInstance(bad.json()["detail"], str)
 
+    async def test_import_keeps_pdf_and_aliases_from_a_recent_search(self):
+        sid = "b" * 40
+        cached = provider.map_s2_paper({"paperId": sid, "title": "A result",
+            "externalIds": {"DOI": "10.1234/cached"},
+            "openAccessPdf": {"url": "https://journal.example/article.pdf"}})
+        with patch.dict(provider._PAPERS, {cached.id: (float("inf"), cached)}), \
+                patch("app.main.fetch_paper", new=AsyncMock(side_effect=AssertionError("live lookup"))):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                result = await client.post("/api/papers/import", json={"external_id": cached.id, "snapshot": {
+                    "title": cached.title, "pdf_url": "https://aclanthology.org/other.pdf"}})
+                self.assertEqual(result.status_code, 201)
+                self.assertEqual(result.json()["paper"]["pdf_url"], cached.pdf_url)
+                self.assertEqual(library.get_paper("doi:10.1234/cached").local_id, result.json()["paper"]["local_id"])
+
+    async def test_uncached_snapshot_preserves_supported_public_pdf_and_never_overwrites_it(self):
+        pdf = "https://aclanthology.org/2023.acl-long.1.pdf"
+        ref = "s2:" + "a" * 40
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            result = await client.post("/api/papers/import", json={"external_id": ref, "snapshot": {
+                "title": "A result", "pdf_url": pdf}})
+            self.assertEqual(result.status_code, 201)
+            self.assertEqual(library.get_paper(ref).pdf_url, pdf)
+            again = await client.post("/api/papers/import", json={"external_id": ref, "snapshot": {
+                "title": "Another title", "pdf_url": "https://aclanthology.org/other.pdf"}})
+            self.assertEqual(again.status_code, 200)
+            self.assertEqual(again.json()["paper"]["pdf_url"], pdf)
+            self.assertEqual(again.json()["paper"]["title"], "A result")
+
+    async def test_import_can_fill_an_empty_pdf_link_without_replacing_the_paper(self):
+        ref, pdf = "doi:10.1234/saved", "https://openreview.net/pdf?id=sample"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            old = await client.post("/api/papers/import", json={"external_id": ref, "snapshot": {"title": "Original"}})
+            updated = await client.post("/api/papers/import", json={"external_id": ref, "snapshot": {
+                "title": "Another title", "pdf_url": pdf}})
+            self.assertEqual(updated.status_code, 200)
+            self.assertEqual(updated.json()["paper"]["local_id"], old.json()["paper"]["local_id"])
+            self.assertEqual(updated.json()["paper"]["title"], "Original")
+            self.assertEqual(library.get_paper(ref).pdf_url, pdf)
+            self.assertEqual(library.list_papers(1, 20)["total"], 1)
+
+    async def test_uncached_unknown_pdf_is_ignored_without_preventing_import(self):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for i, url in enumerate(("https://journal.example/article.pdf", "not a pdf", "https://arxiv.org:unknown/a.pdf")):
+                result = await client.post("/api/papers/import", json={"external_id": f"doi:10.1234/other{i}",
+                    "snapshot": {"title": "Plain record", "pdf_url": url}})
+                self.assertEqual(result.status_code, 201)
+                self.assertIsNone(result.json()["paper"]["pdf_url"])
+            arxiv = await client.post("/api/papers/import", json={"external_id": "arxiv:2604.11209", "snapshot": {
+                "title": "Canonical PDF", "pdf_url": "https://aclanthology.org/other.pdf"}})
+            self.assertEqual(arxiv.json()["paper"]["pdf_url"], "https://arxiv.org/pdf/2604.11209")
+
     async def test_semantic_key_is_stored_server_side_and_used(self):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             status = (await client.get("/api/sources")).json()["semantic_scholar"]

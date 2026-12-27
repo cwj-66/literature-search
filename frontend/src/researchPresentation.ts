@@ -1,11 +1,24 @@
 import type { ResearchTurn } from "./researchChats";
+import type { Paper } from "./types";
+
+// Older saved conversations had a single source and could omit authors.
+function cardPaper(paper: Paper & { source?: string }): Paper {
+  if (Array.isArray(paper.sources) && Array.isArray(paper.authors)) return paper;
+  return {
+    ...paper,
+    sources: Array.isArray(paper.sources) ? paper.sources : typeof paper.source === "string" && paper.source ? [paper.source] : [],
+    authors: Array.isArray(paper.authors) ? paper.authors : [],
+  };
+}
 
 export function researchResults(turn: ResearchTurn) {
   const task = turn.task;
-  if (task?.recommended !== undefined) return { recommended: task.recommended, candidates: task.candidates ?? [], legacy: false };
+  if (Array.isArray(task?.recommended)) return {
+    recommended: task.recommended.map(cardPaper), candidates: (task.candidates ?? []).map(cardPaper), legacy: false,
+  };
   // Historical snapshots did not distinguish the pool. Only recover membership
   // explicitly stated in the old answer; do not relabel the first N candidates.
-  const pool = turn.papers ?? task?.papers ?? [];
+  const pool = (turn.papers ?? task?.papers ?? []).map(cardPaper);
   const answer = task?.answer ?? "";
   const recommended = pool.filter(paper => {
     const escaped = paper.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -13,6 +26,28 @@ export function researchResults(turn: ResearchTurn) {
   });
   const ids = new Set(recommended.map(p => p.id));
   return { recommended, candidates: pool.filter(p => !ids.has(p.id)), legacy: true };
+}
+
+type Citation = { material?: string; basis?: string; verified?: boolean };
+
+export function citationKind(item: Citation) {
+  if (item.material === "model_summary") return { label: "模型摘要（非原文）", original: false };
+  if (item.material === "note") return { label: "研究笔记（非原文）", original: false };
+  if (item.material === "metadata") return { label: "题录信息", original: false };
+  if (item.verified === false) return { label: "未经核实", original: false };
+  if (item.material === "abstract" || ((!item.material || item.material === "original") && item.basis === "abstract")) return { label: "摘要原文", original: true };
+  if (item.material === "original" || (!item.material && item.basis === "full_text")) return { label: "原文", original: true };
+  return { label: "资料类型未标明", original: false };
+}
+
+export function researchCitations(turn: ResearchTurn) {
+  const task = turn.task;
+  const refs = new Set(task?.referenced_evidence_ids ?? (task?.answer?.match(/E\d{4,}/g) ?? []));
+  return (task?.evidence ?? []).flatMap(item => {
+    const text = typeof item.quote === "string" ? item.quote.trim() : "";
+    if (!text || text.startsWith('{"id":') || item.material === "metadata" || !refs.delete(item.evidence_id)) return [];
+    return [{ ...item, ...citationKind(item) }];
+  });
 }
 
 export function researchSummary(turn: ResearchTurn) {

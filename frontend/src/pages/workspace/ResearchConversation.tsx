@@ -16,7 +16,7 @@ import { GlassButton } from "../../glass/Glass";
 import { AnalyzeResult } from "../../components/AnalyzeResult";
 import { paperKey } from "../../types";
 import { ResearchPaperResults } from "../../components/ResearchPaperResults";
-import { researchHasActivity, researchHistory, researchSummary } from "../../researchPresentation";
+import { researchCitations, researchHasActivity, researchHistory, researchSummary } from "../../researchPresentation";
 import { paperLocation } from "../../workspace";
 import { useWorkspaceProject } from "./shared";
 
@@ -187,9 +187,9 @@ export function ResearchConversation({ id, chat, onChange, onBusy, disabled }: {
     setAttaching(true);
     setAttachNote("");
     try {
-      const result = await uploadPaper(file, id);
-      projects.select(id);
-      projects.add(result.paper);
+      if (!project) throw new Error("找不到这个工作区");
+      const result = await uploadPaper(file, id, project.name);
+      projects.addTo(id, result.paper);
       setSelectedIds(ids => [...new Set([...ids, paperKey(result.paper)])]);
       setAttachNote(result.index.status === "completed" ? `已加入文献库：${result.paper.title}` : (result.index.message || "已加入文献库，但向量入库失败"));
     } catch (err) {
@@ -219,8 +219,7 @@ export function ResearchConversation({ id, chat, onChange, onBusy, disabled }: {
               const steps = researchSteps(turn);
               const last = turn.task?.events?.at(-1)?.step ?? "";
               const reading = Object.values(turn.task?.reading_status ?? {});
-              const referencedIds = turn.task?.referenced_evidence_ids ?? (turn.task?.answer?.match(/E\d{4,}/g) ?? []);
-              const cited = (turn.task?.evidence ?? []).filter(e => referencedIds.includes(e.evidence_id) && e.material !== "metadata" && !e.quote.startsWith('{"id":'));
+              const cited = researchCitations(turn).filter(item => item.original);
               const showProcess = turn.pending || (turn.task && researchHasActivity(turn));
               return <div className="assistant-pair" key={turn.id}>
               <UserBubble time={turn.id} onCopy={() => void copy(turn.question)}>{turn.question}</UserBubble>

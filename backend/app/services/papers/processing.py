@@ -97,10 +97,12 @@ async def process(local_id):
         text = parsed["text"] or parsed["markdown"]
         if len(text) > index_tool.MAX_TEXT:
             raise ValueError("全文超过索引长度限制，未截断保存，请人工处理")
-        await asyncio.to_thread(documents.save, local_id, paper.id, text, "paper.pdf", parsed)
+        saved = await asyncio.to_thread(documents.save, local_id, paper.id, text, "paper.pdf", parsed)
+        if not saved:
+            return {"status": "failed", "message": "文献记录已移除，已停止处理"}
     else:
         text = existing
-    result = await index_tool.index_paper(local_id, text=text, title=paper.title)
+    result = await index_tool.index_paper(local_id, text=text, title=paper.title, require_library_paper=True)
     return {"status": result["status"], "message": result["message"], "source_url": source}
 
 

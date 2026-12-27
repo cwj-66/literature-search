@@ -9,7 +9,7 @@ import asyncio
 import logging
 import os
 import sqlite3
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -258,33 +258,48 @@ def _replace_chunks(db, paper_id, workspace_id, title, basis, model, dim, parts,
     )
 
 
-def _persist(paper_id, workspace_id, title, basis, model, parts, vectors) -> str:
-    _faiss, np = _libs()
-    matrix = _matrix(np, vectors)
+@contextmanager
+def vector_transaction(db):
+    """Serialize catalog and FAISS changes, restoring the file before releasing the writer lock."""
     path = faiss_path()
     written = False
     snapshot = None
+
+    def write_index(index):
+        nonlocal written, snapshot
+        if not written:
+            snapshot = path.read_bytes() if path.exists() else None
+        _write_index(path, index)
+        written = True
+
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield write_index
+        db.commit()
+    except BaseException:
+        try:
+            if written:
+                _restore(path, snapshot)
+        finally:
+            with suppress(sqlite3.Error):
+                db.rollback()
+        raise
+
+
+def _persist(paper_id, workspace_id, title, basis, model, parts, vectors, *, require_library_paper=False) -> str:
+    _faiss, np = _libs()
+    matrix = _matrix(np, vectors)
     with connection() as db:
         _ensure(db)
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            index, ids = _prepare(db, path, paper_id, model, matrix)
-            snapshot = path.read_bytes() if path.exists() else None
-            _write_index(path, index)
-            written = True
+        with vector_transaction(db) as write_index:
+            if require_library_paper and not db.execute(
+                    "SELECT 1 FROM papers WHERE local_id = ?", (paper_id,)).fetchone():
+                raise IndexStoreError("文献记录已移除，已停止索引")
+            index, ids = _prepare(db, faiss_path(), paper_id, model, matrix)
+            write_index(index)
             stamp = datetime.now(timezone.utc).isoformat()
             _replace_chunks(db, paper_id, workspace_id, title, basis, model, int(matrix.shape[1]), parts, ids, stamp)
-            db.commit()
             return stamp
-        except Exception:
-            # Keep the SQLite writer lock until the previous file is visible.
-            try:
-                if written:
-                    _restore(path, snapshot)
-            finally:
-                with suppress(sqlite3.Error):
-                    db.rollback()
-            raise
 
 
 async def _source(paper_id: str, text: str | None, title: str | None, workspace_id: str | None):
@@ -304,7 +319,8 @@ async def _source(paper_id: str, text: str | None, title: str | None, workspace_
     return body, resolved or paper.title, prepared.basis, None
 
 
-async def index_paper(paper_id: str, text: str | None = None, title: str | None = None, workspace_id: str | None = None) -> dict:
+async def index_paper(paper_id: str, text: str | None = None, title: str | None = None,
+                      workspace_id: str | None = None, *, require_library_paper: bool = False) -> dict:
     paper_id = (paper_id or "").strip()
     if not paper_id:
         raise ValueError("请提供论文 ID")
@@ -338,7 +354,8 @@ async def index_paper(paper_id: str, text: str | None = None, title: str | None 
             return _status(paper_id, workspace_id, resolved_title, basis, "failed", 0, model, None, "语义向量维度不一致")
         vectors.append(vector)
     try:
-        stamp = await asyncio.to_thread(_persist, paper_id, workspace_id, resolved_title, basis, model, parts, vectors)
+        stamp = await asyncio.to_thread(_persist, paper_id, workspace_id, resolved_title, basis, model, parts, vectors,
+                                        require_library_paper=require_library_paper)
     except IndexStoreError as exc:
         log.warning("index_paper store failed: %s", exc.message)
         return _status(paper_id, workspace_id, resolved_title, basis, "failed", 0, model, dim, exc.message)
@@ -348,22 +365,19 @@ async def index_paper(paper_id: str, text: str | None = None, title: str | None 
     return _status(paper_id, workspace_id, resolved_title, basis, "completed", len(parts), model, dim, "索引完成", stamp)
 
 
-def drop_vectors(paper_id: str) -> None:
-    """Remove one paper's rows and FAISS ids; used when deleting it from the library."""
-    with connection() as db, db:
-        _ensure(db)
-        rows = db.execute("SELECT faiss_id FROM vector_chunks WHERE paper_id = ?", (paper_id,)).fetchall()
-        ids = [int(row["faiss_id"]) for row in rows]
-        path = faiss_path()
-        if ids and path.exists():
-            try:
-                faiss, np = _libs()
-                raw = np.frombuffer(path.read_bytes(), dtype=np.uint8).copy()
-                index = faiss.deserialize_index(raw)
-                if index is not None:
-                    index.remove_ids(np.ascontiguousarray(ids, dtype=np.int64))
-                    _write_index(path, index)
-            except Exception:
-                log.exception("Failed to remove vectors for %s from FAISS", paper_id)
-        db.execute("DELETE FROM vector_chunks WHERE paper_id = ?", (paper_id,))
-        db.execute("DELETE FROM vector_papers WHERE paper_id = ?", (paper_id,))
+def drop_vectors_in_transaction(db, paper_id: str, write_index) -> None:
+    """Remove one paper's rows and FAISS ids inside vector_transaction."""
+    rows = db.execute("SELECT faiss_id FROM vector_chunks WHERE paper_id = ?", (paper_id,))
+    ids = [int(row["faiss_id"]) for row in rows]
+    path = faiss_path()
+    if ids and path.exists():
+        try:
+            _, np = _libs()
+            index = _read_index(path)
+            if index is not None:
+                index.remove_ids(np.ascontiguousarray(ids, dtype=np.int64))
+                write_index(index)
+        except (RuntimeError, IndexStoreError) as exc:
+            raise OSError("无法更新向量索引") from exc
+    db.execute("DELETE FROM vector_chunks WHERE paper_id = ?", (paper_id,))
+    db.execute("DELETE FROM vector_papers WHERE paper_id = ?", (paper_id,))

@@ -20,9 +20,16 @@ def _ensure(db) -> None:
         db.execute("ALTER TABLE paper_documents ADD COLUMN structure TEXT")
 
 
-def save(local_id: str, paper_id: str, text: str, filename: str, structure: dict | None = None) -> None:
+def save(local_id: str, paper_id: str, text: str, filename: str, structure: dict | None = None) -> bool:
     with connection() as db, db:
-        save_in_transaction(db, local_id, paper_id, text, filename, structure)
+        # A download or parse may have outlived the library entry. Check the
+        # exact local ID under the same writer lock as the document and QA job.
+        db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT json_extract(data, '$.id') FROM papers WHERE local_id=?", (local_id,)).fetchone()
+        if current is None:
+            return False
+        save_in_transaction(db, local_id, current[0] or paper_id, text, filename, structure)
+        return True
 
 
 def save_in_transaction(db, local_id: str, paper_id: str, text: str, filename: str, structure: dict | None = None) -> None:
@@ -43,6 +50,16 @@ def save_in_transaction(db, local_id: str, paper_id: str, text: str, filename: s
     qa_index.enqueue_in_transaction(db, local_id, paper_id, text, structure)
 
 
+def rekey_in_transaction(db, local_id: str, paper_id: str) -> None:
+    """Keep the chosen document and its QA job attached to the merged catalog entry."""
+    _ensure(db)
+    doc = db.execute("SELECT text, structure FROM paper_documents WHERE local_id=?", (local_id,)).fetchone()
+    if doc is not None:
+        from app.services.retrieval import qa_index
+        db.execute("UPDATE paper_documents SET paper_id=? WHERE local_id=?", (paper_id, local_id))
+        qa_index.enqueue_in_transaction(db, local_id, paper_id, doc["text"], json.loads(doc["structure"] or "null"))
+
+
 def get_text(*ids: str | None, preserve_whitespace: bool = False) -> str | None:
     keys = [item.strip() for item in ids if item and item.strip()]
     if not keys:
@@ -51,7 +68,8 @@ def get_text(*ids: str | None, preserve_whitespace: bool = False) -> str | None:
         _ensure(db)
         marks = ",".join("?" for _ in keys)
         row = db.execute(
-            f"SELECT text FROM paper_documents WHERE local_id IN ({marks}) OR paper_id IN ({marks}) LIMIT 1",
+            f"""SELECT text FROM paper_documents WHERE local_id IN ({marks}) OR local_id IN
+                (SELECT local_id FROM paper_keys WHERE key IN ({marks})) LIMIT 1""",
             (*keys, *keys),
         ).fetchone()
     if row is None:

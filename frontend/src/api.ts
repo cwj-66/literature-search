@@ -107,7 +107,9 @@ export interface UploadPaperResult {
   index: { status: string; chunk_count: number; message: string | null };
 }
 
-export async function uploadPaper(file: File, workspaceId: string): Promise<UploadPaperResult> {
+export async function uploadPaper(file: File, workspaceId: string, workspaceName: string): Promise<UploadPaperResult> {
+  // Upload otherwise creates a missing workspace with its opaque id as the name.
+  await prepareWorkspace(workspaceId, workspaceName, []);
   const body = new FormData();
   body.append("file", file);
   body.append("workspace_id", workspaceId);
@@ -125,6 +127,7 @@ export interface ImportSnapshot {
   year?: number | null;
   venue?: string | null;
   url?: string | null;
+  pdf_url?: string | null;
   citation_count?: number | null;
 }
 
@@ -137,6 +140,15 @@ export async function importPaper(externalId: string, snapshot?: ImportSnapshot)
   const result: ImportResult = await response.json();
   window.dispatchEvent(new Event("library-changed"));
   return result;
+}
+
+export async function collectPaper(workspaceId: string, name: string, externalId: string, snapshot?: ImportSnapshot): Promise<Paper> {
+  // Register before a potentially slow import. If the workspace is deleted meanwhile,
+  // the final add must fail instead of recreating it.
+  await prepareWorkspace(workspaceId, name, []);
+  const { paper } = await importPaper(externalId, snapshot);
+  await addWorkspacePapers(workspaceId, [paper.local_id ?? paper.id]);
+  return paper;
 }
 
 export async function deletePaper(ref: string): Promise<{ paper_id: string; status: string }> {
@@ -276,13 +288,15 @@ export function researchDecision(taskId: string, decision: ResearchDecision, sig
 
 export async function prepareWorkspace(workspaceId: string, name: string, paperIds: string[], signal?: AbortSignal) {
   await postJson("/api/workspaces/register", { workspace_id: workspaceId, name }, signal);
-  if (paperIds.length) {
-    for (let offset = 0; offset < paperIds.length; offset += 50) {
-      const result = await postJson<{ failed: number; results: { status: string; message?: string }[] }>("/api/workspaces/papers/add", {
-        workspace_id: workspaceId, paper_ids: paperIds.slice(offset, offset + 50),
-      }, signal);
-      if (result.failed) throw new Error(result.results.find(item => item.status === "failed")?.message || "工作区同步失败");
-    }
+  await addWorkspacePapers(workspaceId, paperIds, signal);
+}
+
+async function addWorkspacePapers(workspaceId: string, paperIds: string[], signal?: AbortSignal) {
+  for (let offset = 0; offset < paperIds.length; offset += 50) {
+    const result = await postJson<{ failed: number; results: { status: string; message?: string }[] }>("/api/workspaces/papers/add", {
+      workspace_id: workspaceId, paper_ids: paperIds.slice(offset, offset + 50),
+    }, signal);
+    if (result.failed) throw new Error(result.results.find(item => item.status === "failed")?.message || "工作区同步失败");
   }
 }
 

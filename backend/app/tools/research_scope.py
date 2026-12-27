@@ -28,14 +28,13 @@ def resolve(context: ToolContext, requested: list[str] | None = None):
             allowed[paper.local_id] = paper
         if not requested:
             return list(allowed.values())
-        result = []
+        result = {}
         for ref in dict.fromkeys(requested):
             paper = library.get_paper(ref)
             if paper is None or paper.local_id not in allowed:
                 raise ValueError(f"论文超出本对话可访问范围：{ref}")
-            if paper not in result:
-                result.append(paper)
-        return result
+            result[paper.local_id] = paper
+        return list(result.values())
     members = None
     if context.workspace_id:
         members = {row["paper"]["local_id"] for row in workspaces.list_papers(context.workspace_id)["papers"]}
@@ -53,21 +52,22 @@ def resolve(context: ToolContext, requested: list[str] | None = None):
         if context.scope == "workspace":
             return []
         raise ValueError("请指定当前论文、已选论文，或明确选择整个工作区")
-    papers = []
+    # External identifiers and local IDs can denote the same paper. Keep the
+    # first selection order after resolving aliases and checking membership.
+    papers = {}
     for ref in dict.fromkeys(base):
         paper = library.get_paper(ref)
         if paper is None:
             raise ValueError(f"论文未入库：{ref}")
         if members is not None and paper.local_id not in members:
             raise ValueError(f"论文不属于当前工作区：{ref}")
-        papers.append(paper)
+        papers[paper.local_id] = paper
     if requested:
-        allowed = {p.local_id for p in papers}
-        narrowed = []
+        narrowed = {}
         for ref in dict.fromkeys(requested):
             paper = library.get_paper(ref)
-            if paper is None or paper.local_id not in allowed:
+            if paper is None or paper.local_id not in papers:
                 raise ValueError(f"论文超出当前研究范围：{ref}")
-            narrowed.append(paper)
+            narrowed[paper.local_id] = paper
         papers = narrowed
-    return papers
+    return list(papers.values())

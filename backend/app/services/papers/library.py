@@ -1,9 +1,7 @@
 """Persistent local analysis library; no external URLs are fetched directly."""
 
 import json
-import logging
 import re
-import sqlite3
 from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse
 from uuid import uuid4
@@ -12,8 +10,6 @@ from app.infrastructure.db import connection
 from app.schemas import LocalPaperOut, PaperOut
 from app.services.papers import ccf
 from app.services.papers.paper_merge import combine, identity_keys
-
-log = logging.getLogger(__name__)
 
 
 def normalize_reference(value: str) -> str:
@@ -81,44 +77,89 @@ def paper_from_snapshot(reference: str, snapshot) -> PaperOut | None:
         paper.sources = ["semantic_scholar"]
         paper.semantic_scholar_id = value
         paper.url = url or f"https://www.semanticscholar.org/paper/{value}"
+    if not paper.pdf_url and snapshot.pdf_url:
+        # Outside the short-lived provider cache, only accept a PDF from an
+        # existing supported public source. An unusable link cannot block saving.
+        from app.services.analysis.fulltext import normalize_url
+        try:
+            paper.pdf_url = normalize_url(snapshot.pdf_url)
+        except ValueError:
+            pass
     return paper
+
+
+def _find_paper(db, ref: str) -> LocalPaperOut | None:
+    row = db.execute("""SELECT * FROM papers WHERE local_id = ? OR local_id IN
+        (SELECT local_id FROM paper_keys WHERE key = ?) LIMIT 1""", (ref, ref)).fetchone()
+    return as_paper(row) if row else None
 
 
 def get_paper(ref: str) -> LocalPaperOut | None:
     with connection() as db:
-        row = db.execute("""SELECT * FROM papers WHERE local_id = ? OR local_id IN
-            (SELECT local_id FROM paper_keys WHERE key = ?) LIMIT 1""", (ref, ref)).fetchone()
-        return as_paper(row) if row else None
+        return _find_paper(db, ref)
 
 
-def _merge_related(db, old, target, paper_id):
+def fill_missing_pdf(local_id: str, pdf_url: str) -> LocalPaperOut | None:
+    """Enrich an old import without replacing newer metadata or scheduling another job."""
+    with connection() as db, db:
+        db.execute("""UPDATE papers SET data = json_set(data, '$.pdf_url', ?)
+            WHERE local_id = ? AND COALESCE(json_extract(data, '$.pdf_url'), '') = ''""",
+            (pdf_url, local_id))
+        return _find_paper(db, local_id)
+
+
+def _delete_evidence(db, tables, local_id, paper_id=None):
+    # FTS has no foreign key. During a merge, only remove the superseded local record.
+    if "paper_fts" in tables and "paper_chunks" in tables:
+        db.execute(
+            """DELETE FROM paper_fts WHERE paper_id = ? OR chunk_id IN
+               (SELECT chunk_id FROM paper_chunks WHERE paper_id = ? OR local_id = ?)""",
+            (paper_id, paper_id, local_id),
+        )
+    for table in ("paper_chunks", "qa_parent_chunks", "qa_index_jobs", "paper_documents"):
+        if table in tables:
+            db.execute(f"DELETE FROM {table} WHERE paper_id = ? OR local_id = ?", (paper_id, local_id))
+
+
+def _merge_related(db, old, target, write_index):
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for table in ("paper_fields", "field_identifications", "paper_processing", "relation_snapshots"):
+    for table in ("paper_fields", "field_identifications", "relation_snapshots"):
         if table in tables:
             db.execute(f"UPDATE OR IGNORE {table} SET local_id=? WHERE local_id=?", (target, old))
+    if "paper_processing" in tables:
+        # A running worker can only finish the old local ID it claimed.
+        db.execute("""UPDATE OR IGNORE paper_processing SET local_id=?,
+                      status=CASE WHEN status='running' THEN 'pending' ELSE status END WHERE local_id=?""",
+                   (target, old))
+        db.execute("DELETE FROM paper_processing WHERE local_id=?", (old,))
     if "paper_documents" in tables:
-        from app.services.papers import documents
-        from app.services.retrieval import qa_index
-        documents._ensure(db)
         moved = db.execute("UPDATE OR IGNORE paper_documents SET local_id=? WHERE local_id=?", (target, old))
         if moved.rowcount:
-            doc = db.execute("SELECT text, structure FROM paper_documents WHERE local_id=?", (target,)).fetchone()
-            qa_index.enqueue_in_transaction(db, target, paper_id, doc["text"], json.loads(doc["structure"] or "null"))
-            db.execute("DELETE FROM qa_index_jobs WHERE local_id=?", (old,))
             for table in ("paper_chunks", "qa_parent_chunks"):
                 if table in tables:
                     db.execute(f"UPDATE {table} SET local_id=? WHERE local_id=?", (target, old))
-    if "vector_papers" in tables:
-        moved = db.execute("UPDATE OR IGNORE vector_papers SET paper_id=? WHERE paper_id=?", (target, old))
-        if moved.rowcount:
+    if "vector_papers" in tables and db.execute("SELECT 1 FROM vector_papers WHERE paper_id=?", (old,)).fetchone():
+        indexed = db.execute("SELECT 1 FROM vector_papers WHERE paper_id=?", (target,)).fetchone()
+        conflict = "paper_documents" in tables and db.execute(
+            """SELECT 1 FROM paper_documents a JOIN paper_documents b ON b.local_id=?
+               WHERE a.local_id=? AND a.text != b.text""", (target, old)).fetchone()
+        if indexed or conflict:
+            from app.tools import index_paper
+            index_paper.drop_vectors_in_transaction(db, old, write_index)
+            if not indexed and "paper_processing" in tables:
+                db.execute("""UPDATE paper_processing SET status='pending', message=NULL
+                              WHERE local_id=? AND status!='running'""", (target,))
+        else:
+            db.execute("UPDATE vector_papers SET paper_id=? WHERE paper_id=?", (target, old))
             db.execute("UPDATE vector_chunks SET paper_id=? WHERE paper_id=?", (target, old))
+    _delete_evidence(db, tables, old)
 
 
 def save_paper(paper: PaperOut, reference: str, *, document: dict | None = None, workspace_id: str | None = None) -> tuple[LocalPaperOut, bool]:
+    from app.tools import index_paper
     paper = ccf.annotate(paper)
     keys = identity_keys(paper) | {paper.id, reference}
-    with connection() as db, db:
-        db.execute("BEGIN IMMEDIATE")
+    with connection() as db, index_paper.vector_transaction(db) as write_index:
         marks = ",".join("?" for _ in keys)
         rows = db.execute(f"""SELECT DISTINCT p.* FROM papers p JOIN paper_keys k
             ON p.local_id = k.local_id WHERE k.key IN ({marks}) ORDER BY p.imported_at, p.local_id""", tuple(keys)).fetchall()
@@ -132,7 +173,7 @@ def save_paper(paper: PaperOut, reference: str, *, document: dict | None = None,
         db.execute("INSERT INTO papers VALUES (?, ?, ?) ON CONFLICT(local_id) DO UPDATE SET data = excluded.data", (local_id, paper.model_dump_json(), imported_at))
         for row in rows[1:]:
             keys.add(row["local_id"])
-            _merge_related(db, row["local_id"], local_id, paper.id)
+            _merge_related(db, row["local_id"], local_id, write_index)
             db.execute("""INSERT OR IGNORE INTO workspace_papers (workspace_id, local_id, added_at)
                 SELECT workspace_id, ?, added_at FROM workspace_papers WHERE local_id = ?""",
                 (local_id, row["local_id"]))
@@ -151,6 +192,10 @@ def save_paper(paper: PaperOut, reference: str, *, document: dict | None = None,
             # Uploaded text is visible before either background worker can claim this paper.
             from app.services.papers import documents
             documents.save_in_transaction(db, local_id, paper.id, **document)
+        elif rows and (len(rows) > 1 or json.loads(rows[0]["data"])["id"] != paper.id):
+            # Resolve collisions before assigning the final, unique document ID.
+            from app.services.papers import documents
+            documents.rekey_in_transaction(db, local_id, paper.id)
         # Durable enqueue in the same transaction as import. No network work blocks saving.
         db.execute("INSERT OR IGNORE INTO relation_jobs (local_id, requested_at) VALUES (?, ?)",
                    (local_id, datetime.now(timezone.utc).isoformat()))
@@ -180,39 +225,24 @@ def list_papers(page: int, page_size: int) -> dict:
 
 def delete_paper(ref: str) -> dict:
     """Delete one library paper from every workspace, including derived local data."""
-    paper = get_paper(ref)
-    if paper is None:
-        raise LookupError("论文不存在或已删除")
-    local_id, paper_id = paper.local_id, paper.id
-    try:
-        from app.tools import index_paper
-        index_paper.drop_vectors(local_id)
-    except Exception:
-        log.exception("vector cleanup failed while deleting %s", local_id)
-    with connection() as db, db:
-        db.execute("BEGIN IMMEDIATE")
+    from app.tools import index_paper
+    with connection() as db, index_paper.vector_transaction(db) as write_index:
+        paper = _find_paper(db, ref)
+        if paper is None:
+            raise LookupError("论文不存在或已删除")
+        local_id, paper_id = paper.local_id, paper.id
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
         def cleanup(table: str, sql: str, params: tuple) -> None:
             if table in tables:
                 db.execute(sql, params)
 
-        # FTS has no foreign key; remove its rows before removing the chunks they point at.
-        if "paper_fts" in tables and "paper_chunks" in tables:
-            db.execute(
-                """DELETE FROM paper_fts WHERE paper_id = ? OR chunk_id IN
-                   (SELECT chunk_id FROM paper_chunks WHERE paper_id = ? OR local_id = ?)""",
-                (paper_id, paper_id, local_id),
-            )
-        cleanup("paper_chunks", "DELETE FROM paper_chunks WHERE paper_id = ? OR local_id = ?", (paper_id, local_id))
-        cleanup("qa_parent_chunks", "DELETE FROM qa_parent_chunks WHERE paper_id = ? OR local_id = ?", (paper_id, local_id))
-        cleanup("qa_index_jobs", "DELETE FROM qa_index_jobs WHERE local_id = ? OR paper_id = ?", (local_id, paper_id))
-        cleanup("paper_documents", "DELETE FROM paper_documents WHERE local_id = ? OR paper_id = ?", (local_id, paper_id))
+        _delete_evidence(db, tables, local_id, paper_id)
         cleanup("paper_processing", "DELETE FROM paper_processing WHERE local_id = ?", (local_id,))
         cleanup("paper_relations", "DELETE FROM paper_relations WHERE source_local_id = ?", (local_id,))
         cleanup("citation_queries", "DELETE FROM citation_queries WHERE local_id = ?", (local_id,))
-        cleanup("vector_chunks", "DELETE FROM vector_chunks WHERE paper_id = ?", (local_id,))
-        cleanup("vector_papers", "DELETE FROM vector_papers WHERE paper_id = ?", (local_id,))
+        if "vector_papers" in tables:
+            index_paper.drop_vectors_in_transaction(db, local_id, write_index)
         # paper_keys, workspace_papers, analysis_*, relation_* and field rows cascade from papers.
         db.execute("DELETE FROM papers WHERE local_id = ?", (local_id,))
     return {"paper_id": local_id, "status": "deleted"}
